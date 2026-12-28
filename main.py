@@ -85,13 +85,16 @@ SUPPORT_TEXT_EXTENSIONS = {
 }
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ALLOWED_EXTENSIONS = PYTHON_EXTENSIONS | SUPPORT_TEXT_EXTENSIONS | IMAGE_EXTENSIONS
-ALLOWED_BASENAMES = {"requirements.txt", "Dockerfile", "Procfile", "runtime.txt", "render.yaml", ".env", ".gitignore"}
+ALLOWED_BASENAMES = {
+    "requirements.txt", "Dockerfile", "Procfile", "runtime.txt", "render.yaml",
+    ".env", ".gitignore", "Makefile", "LICENSE", "README", "README.md", "pyproject.toml",
+}
 SKIP_DIR_PARTS = {"__MACOSX", ".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".mypy_cache"}
 
-MAX_ZIP_FILES = 200
-MAX_ZIP_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MB
-MAX_SINGLE_FILE_BYTES = 3 * 1024 * 1024  # 3 MB
-MAX_AGENT_STEPS = 8
+MAX_ZIP_FILES = 300
+MAX_ZIP_TOTAL_BYTES = 25 * 1024 * 1024  # 25 MB
+MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_AGENT_STEPS = 12
 
 # Undo stacks per workspace file path (in memory)
 UNDO_HISTORY: Dict[str, List[str]] = {}
@@ -214,13 +217,25 @@ def save_json(path: str, data) -> None:
 """,
 }
 
-app = FastAPI(title="HuyDaiXuCoderPython API", version="3.0.0")
+app = FastAPI(title="HuyDaiXuCoderPython VIP API", version="4.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def global_json_exception_handler(request: Request, exc: Exception):
+    if isinstance(exc, HTTPException):
+        return JSONResponse(status_code=exc.status_code, content={"ok": False, "detail": exc.detail})
+    return JSONResponse(
+        status_code=500,
+        content={"ok": False, "detail": f"Lỗi server nội bộ: {type(exc).__name__}: {str(exc)[:300]}"},
+    )
 
 
 # ============================================================
@@ -300,6 +315,49 @@ def check_python_syntax(code: str, filename: str = "<string>") -> Dict[str, Any]
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc), "line": None, "offset": None}
+
+
+def decode_text_safe(raw_bytes: bytes) -> str:
+    """Decode uploaded source files cleanly across UTF-8, UTF-8-SIG, CP1258 (VN Windows), and Latin-1."""
+    for enc in ("utf-8-sig", "utf-8", "cp1258", "cp1252", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def analyze_python_static(code: str, filename: str = "<string>") -> List[Dict[str, Any]]:
+    """Lightweight AST static analyzer for common Python bugs and code smells."""
+    warnings: List[Dict[str, Any]] = []
+    try:
+        tree = ast.parse(code, filename=filename)
+    except SyntaxError:
+        return warnings
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler) and node.type is None:
+            warnings.append({
+                "line": node.lineno,
+                "kind": "bare_except",
+                "message": "Nên bắt lỗi cụ thể (ví dụ `except Exception as e:`) thay vì `except:` trống.",
+            })
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in list(node.args.defaults) + [x for x in node.args.kw_defaults if x is not None]:
+                if isinstance(d, (ast.List, ast.Dict, ast.Set)):
+                    warnings.append({
+                        "line": node.lineno,
+                        "kind": "mutable_default",
+                        "message": f"Hàm `{node.name}` dùng giá trị mặc định khả biến ([], {{}}, set). Nên dùng `None`.",
+                    })
+                    break
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+            warnings.append({
+                "line": node.lineno,
+                "kind": "unsafe_call",
+                "message": f"Cảnh báo bảo mật: sử dụng `{node.func.id}()` — hãy cân nhắc `ast.literal_eval()` nếu chỉ parse dữ liệu.",
+            })
+    return warnings[:30]
 
 
 def extract_python_outline(code: str) -> List[Dict[str, Any]]:
@@ -936,7 +994,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     HuyDaiXuCoderPython
                 </span>
                 <span class="hidden sm:inline-block text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                    PYTHON ONLY
+                    VIP v4.0
                 </span>
             </div>
         </div>
@@ -993,7 +1051,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <!-- ================================================= -->
         <!-- CỘT 1 (TRÁI): FILE EXPLORER + SURGICAL EDITOR     -->
         <!-- ================================================= -->
-        <section id="col-left" class="ide-col mobile-hidden glass-panel border-r border-white/10 flex flex-col h-full min-w-0 overflow-hidden">
+        <section id="col-left" class="ide-col mobile-hidden glass-panel border-r border-white/10 flex flex-col h-full min-w-0 overflow-hidden" ondragover="onLeftDragOver(event)" ondragleave="onLeftDragLeave(event)" ondrop="onLeftDrop(event)">
             <!-- Header -->
             <div class="h-9 px-2 border-b border-white/10 flex items-center justify-between gap-1 shrink-0 bg-white/[0.02]">
                 <div class="flex items-center gap-1 min-w-0">
@@ -1280,6 +1338,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 <button onclick="sendQuickPrompt('Hãy đọc log Terminal gần nhất và giúp tôi sửa đúng dòng gây lỗi.')" class="whitespace-nowrap px-2 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[10px] font-medium">
                     🛠 Sửa log Term
                 </button>
+                <button onclick="sendQuickPrompt('Chạy workspace_diagnostics kiểm tra toàn bộ dự án Python, báo lỗi cú pháp, cảnh báo AST và đề xuất sửa đúng dòng.')" class="whitespace-nowrap px-2 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[10px] font-medium">
+                    🧠 Quét toàn dự án
+                </button>
                 <button onclick="sendQuickPrompt('Phân tích cấu trúc file ZIP / file đính kèm tôi vừa gửi, liệt kê bug hoặc điểm cần tối ưu.')" class="whitespace-nowrap px-2 py-0.5 rounded-full bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/30 text-purple-300 text-[10px] font-medium">
                     📦 Phân tích ZIP
                 </button>
@@ -1309,7 +1370,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     </button>
                 </div>
                 <div class="mt-1 flex items-center justify-between px-1 text-[9.5px] font-mono text-slate-500">
-                    <span>Kéo thả .zip / .py / ảnh vào khung chat</span>
+                    <span>Kéo thả / dán ảnh (Ctrl+V) • Chống 403</span>
                     <span id="ai-hint-text">Shift+Enter xuống dòng</span>
                 </div>
             </div>
@@ -1358,7 +1419,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <label class="block w-full border-2 border-dashed border-cyan-400/35 hover:border-cyan-400/70 rounded-xl p-5 text-center cursor-pointer bg-white/[0.02] hover:bg-cyan-500/5 transition-all">
                 <div class="text-2xl mb-1">📦</div>
                 <p class="text-xs font-semibold text-cyan-200">Chọn file .zip hoặc nhiều file .py</p>
-                <p class="text-[10px] text-slate-400 mt-1">Tự động bỏ qua __pycache__, .git, venv &amp; lọc file không phải Python</p>
+                <p class="text-[10px] text-slate-400 mt-1">Chống lỗi 403 (Base64 Safe Upload) • Tự lọc __pycache__, .git, venv</p>
                 <input id="ws-upload-input" type="file" multiple accept=".zip,.py,.pyw,.pyi,.txt,.json,.md,.csv,.toml,.cfg,.ini,.yaml,.yml,.env,.html,.css,.js" class="hidden" onchange="handleWorkspaceUpload(event)">
             </label>
         </div>
@@ -1474,9 +1535,49 @@ INDEX_HTML = r"""<!DOCTYPE html>
         async function apiJson(url, opts = {}) {
             opts.headers = getAuthHeaders(opts.headers || {});
             const res = await fetch(url, opts);
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            const rawText = await res.text();
+            let data = {};
+            try {
+                data = rawText ? JSON.parse(rawText) : {};
+            } catch (e) {
+                data = {};
+            }
+            if (!res.ok) {
+                const detail = data.detail || data.error || data.message
+                    || (rawText && rawText.length < 220 ? rawText.replace(/<[^>]+>/g, " ").trim() : "")
+                    || `HTTP ${res.status}`;
+                const err = new Error(detail);
+                err.status = res.status;
+                throw err;
+            }
             return data;
+        }
+
+        function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const s = String(reader.result || "");
+                    const idx = s.indexOf(",");
+                    resolve(idx >= 0 ? s.slice(idx + 1) : s);
+                };
+                reader.onerror = () => reject(new Error(`Không đọc được file ${file.name}`));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        async function encodeFilesPayload(fileList) {
+            const items = [];
+            for (const f of fileList) {
+                const b64 = await fileToBase64(f);
+                items.push({
+                    name: f.webkitRelativePath || f.name || "file.py",
+                    size: f.size || 0,
+                    type: f.type || "",
+                    content_b64: b64,
+                });
+            }
+            return items;
         }
 
         // ============================================================
@@ -1932,34 +2033,84 @@ INDEX_HTML = r"""<!DOCTYPE html>
             m.classList.add("flex");
         }
 
+        function onLeftDragOver(e) {
+            e.preventDefault();
+            document.getElementById("col-left").classList.add("drop-active");
+        }
+        function onLeftDragLeave(e) {
+            if (e.currentTarget.contains(e.relatedTarget)) return;
+            document.getElementById("col-left").classList.remove("drop-active");
+        }
+        async function onLeftDrop(e) {
+            e.preventDefault();
+            document.getElementById("col-left").classList.remove("drop-active");
+            if (e.dataTransfer?.files?.length) {
+                await uploadFilesToWorkspaceSmart(e.dataTransfer.files, "merge", false);
+            }
+        }
+
+        async function uploadFilesToWorkspaceSmart(fileList, mode = "merge", flat = false) {
+            if (!fileList || fileList.length === 0) return;
+            showToast(`Đang tải lên ${fileList.length} tệp (Anti-403)...`, "info");
+            try {
+                // Primary: Base64 JSON upload (bypasses WAF / Cloudflare / Render 403 on multipart .py/.zip)
+                const encoded = await encodeFilesPayload(fileList);
+                let res;
+                try {
+                    res = await apiJson("/api/upload-b64", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ files: encoded, mode, flat }),
+                    });
+                } catch (b64Err) {
+                    // Fallback to multipart if a proxy blocks large JSON
+                    const fd = new FormData();
+                    for (const f of fileList) fd.append("files", f);
+                    fd.append("mode", mode);
+                    fd.append("flat", String(flat));
+                    res = await apiJson("/api/upload", { method: "POST", body: fd });
+                }
+                closeModal("upload-modal");
+                await refreshFiles(true);
+                const msg = `Đã nhập ${res.imported.length} file` + (res.skipped.length ? ` (bỏ qua ${res.skipped.length})` : "");
+                showToast(msg, "success");
+                logTerm("ok", `[UPLOAD OK] ${msg}`);
+                if (res.skipped.length) {
+                    logTerm("warn", "[BỎ QUA] " + res.skipped.slice(0, 8).map(s => `${s.name} (${s.reason})`).join(", "));
+                }
+            } catch (err) {
+                showToast("Upload lỗi: " + err.message, "err");
+                logTerm("err", `[UPLOAD ERR] ${err.message}`);
+            }
+        }
+
         async function handleWorkspaceUpload(e) {
             const files = e.target.files;
             if (!files || files.length === 0) return;
             const mode = document.querySelector('input[name="up-mode"]:checked').value;
             const flat = document.getElementById("up-flat-check").checked;
-            const fd = new FormData();
-            for (const f of files) fd.append("files", f);
-            fd.append("mode", mode);
-            fd.append("flat", String(flat));
-            try {
-                const res = await apiJson("/api/upload", { method: "POST", body: fd });
-                closeModal("upload-modal");
-                e.target.value = "";
-                await refreshFiles(true);
-                const msg = `Đã nhập ${res.imported.length} file` + (res.skipped.length ? ` (bỏ qua ${res.skipped.length})` : "");
-                showToast(msg, "success");
-                logTerm("ok", `[UPLOAD] ${msg}`);
-                if (res.skipped.length) {
-                    logTerm("warn", "[BỎ QUA] " + res.skipped.slice(0, 6).map(s => `${s.name} (${s.reason})`).join(", "));
-                }
-            } catch (err) {
-                showToast("Upload lỗi: " + err.message, "err");
-            }
+            await uploadFilesToWorkspaceSmart(files, mode, flat);
+            e.target.value = "";
         }
 
-        function downloadWorkspaceZip() {
-            window.location.href = "/api/workspace/download";
-            showToast("Đang tải xuống HuyDaiXuCoderPython_workspace.zip...", "success");
+        async function downloadWorkspaceZip() {
+            try {
+                showToast("Đang đóng gói workspace...", "info");
+                const resp = await fetch("/api/workspace/download", { headers: getAuthHeaders() });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const blob = await resp.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "HuyDaiXuCoderPython_workspace.zip";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                showToast("Đã tải xuống HuyDaiXuCoderPython_workspace.zip!", "success");
+            } catch (err) {
+                showToast("Lỗi tải ZIP: " + err.message, "err");
+            }
         }
 
         async function resetWorkspace(mode = "starter") {
@@ -2341,6 +2492,20 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
                     handleSendAI();
                 }
             });
+            ta.addEventListener("paste", async e => {
+                const items = e.clipboardData?.items || [];
+                const files = [];
+                for (const it of items) {
+                    if (it.kind === "file") {
+                        const f = it.getAsFile();
+                        if (f) files.push(f);
+                    }
+                }
+                if (files.length > 0) {
+                    e.preventDefault();
+                    await uploadFilesForChat(files);
+                }
+            });
         }
 
         function sendQuickPrompt(txt) {
@@ -2371,16 +2536,27 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
         }
 
         async function uploadFilesForChat(fileList) {
-            const fd = new FormData();
-            for (const f of fileList) fd.append("files", f);
-            showToast("Đang đọc tệp / giải nén ZIP...", "info");
+            if (!fileList || fileList.length === 0) return;
+            showToast("Đang đọc tệp / giải nén ZIP (Anti-403)...", "info");
             try {
-                const res = await apiJson("/api/inspect-upload", { method: "POST", body: fd });
+                const encoded = await encodeFilesPayload(fileList);
+                let res;
+                try {
+                    res = await apiJson("/api/inspect-upload-b64", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ files: encoded }),
+                    });
+                } catch (b64Err) {
+                    const fd = new FormData();
+                    for (const f of fileList) fd.append("files", f);
+                    res = await apiJson("/api/inspect-upload", { method: "POST", body: fd });
+                }
                 (res.attachments || []).forEach(a => chatAttachments.push(a));
                 renderChatAttachments();
                 showToast(`Đã đính kèm ${res.attachments.length} tệp để hỏi AI!`, "success");
             } catch (err) {
-                showToast(err.message, "err");
+                showToast("Lỗi đính kèm: " + err.message, "err");
             }
         }
 
@@ -2610,6 +2786,34 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
                         } else if (ev.type === "staged_patch") {
                             showDiffInMidTab({ path: ev.path, diff: ev.diff, added: ev.added, removed: ev.removed, summary: ev.summary, edits: ev.edits, staged: true });
                             stepsBox.appendChild(buildInlineDiffCard(ev, true));
+                        } else if (ev.type === "staged_create") {
+                            const card = document.createElement("div");
+                            card.className = "rounded-xl border border-purple-400/40 bg-purple-950/15 p-2 space-y-1.5 text-[10px] font-mono";
+                            card.innerHTML = `<div class="text-purple-200 font-bold">CHỜ DUYỆT TẠO FILE: ${escapeHtml(ev.path)} (${ev.lines} dòng)</div>`;
+                            const btns = document.createElement("div");
+                            btns.className = "flex justify-end gap-1.5";
+                            const okBtn = document.createElement("button");
+                            okBtn.className = "px-2 py-0.5 rounded bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-200 font-semibold";
+                            okBtn.textContent = "✓ Tạo file";
+                            okBtn.onclick = async () => {
+                                try {
+                                    await apiJson("/api/file", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ path: ev.path, content: ev.content || "" }),
+                                    });
+                                    await refreshFiles(false);
+                                    await openFile(ev.path);
+                                    okBtn.disabled = true;
+                                    okBtn.textContent = "Đã tạo ✓";
+                                    showToast(`Đã tạo ${ev.path}`, "success");
+                                } catch (err) {
+                                    showToast(err.message, "err");
+                                }
+                            };
+                            btns.appendChild(okBtn);
+                            card.appendChild(btns);
+                            stepsBox.appendChild(card);
                         } else if (ev.type === "file_created") {
                             await refreshFiles(false);
                             await openFile(ev.path);
@@ -2661,9 +2865,14 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
         }
 
         function formatToolLabel(name, args) {
-            if (name === "open_file") return `open_file("${args.path || ""}", ${args.start_line || 1}..${args.end_line || 300})`;
+            if (name === "open_file") return `open_file("${args.path || ""}", ${args.start_line || 1}..${args.end_line || 450})`;
             if (name === "edit_file_lines") return `edit_file_lines("${args.path || ""}", ${(args.edits || []).length} hunks)`;
             if (name === "create_file") return `create_file("${args.path || ""}")`;
+            if (name === "delete_file") return `delete_file("${args.path || ""}")`;
+            if (name === "rename_file") return `rename_file("${args.old_path || ""}" → "${args.new_path || ""}")`;
+            if (name === "get_file_outline") return `outline("${args.path || ""}")`;
+            if (name === "workspace_diagnostics") return "workspace_diagnostics()";
+            if (name === "read_attachment") return `read_attachment("${args.path || args.attachment_id || ""}")`;
             if (name === "search_in_files") return `search("${args.query || ""}")`;
             if (name === "check_python_syntax") return `check_syntax("${args.path || ""}")`;
             if (name === "run_python") return `run_python("${args.path || ""}")`;
@@ -3187,12 +3396,28 @@ def flatten_unique_name(rel_name: str, used: set) -> str:
     return candidate
 
 
-@app.post("/api/upload")
-async def api_upload_to_workspace(
-    files: List[UploadFile] = File(...),
-    mode: str = Form("merge"),  # "merge" | "replace"
-    flat: bool = Form(False),
-):
+class B64FileItem(BaseModel):
+    name: str
+    content_b64: str
+    size: int = 0
+    type: str = ""
+
+
+class B64WorkspaceUploadReq(BaseModel):
+    files: List[B64FileItem]
+    mode: str = "merge"
+    flat: bool = False
+
+
+class B64ChatUploadReq(BaseModel):
+    files: List[B64FileItem]
+
+
+def process_workspace_upload_items(
+    raw_items: List[Tuple[str, bytes]],
+    mode: str = "merge",
+    flat: bool = False,
+) -> Dict[str, Any]:
     ensure_workspace(seed_if_empty=False)
     if mode == "replace":
         shutil.rmtree(WORKSPACE_DIR)
@@ -3203,15 +3428,14 @@ async def api_upload_to_workspace(
     skipped: List[Dict[str, str]] = []
     used_flat_names = {p.name for p in WORKSPACE_DIR.iterdir() if p.is_file()} if flat else set()
 
-    for up in files:
-        raw_name = up.filename or "uploaded.py"
-        data = await up.read()
-        if raw_name.lower().endswith(".zip"):
+    for raw_name, data in raw_items:
+        clean_raw = (raw_name or "uploaded.py").replace("\\", "/").lstrip("/")
+        if clean_raw.lower().endswith(".zip"):
             try:
                 with zipfile.ZipFile(io.BytesIO(data)) as zf:
                     infos = zf.infolist()
                     if len(infos) > MAX_ZIP_FILES * 2:
-                        raise HTTPException(status_code=400, detail="File ZIP có quá nhiều mục (>400).")
+                        raise HTTPException(status_code=400, detail="File ZIP có quá nhiều mục (>600).")
                     prefix = strip_common_zip_prefix([i.filename for i in infos])
                     total_extracted = 0
                     count_extracted = 0
@@ -3231,7 +3455,7 @@ async def api_upload_to_workspace(
                             skipped.append({"name": member, "reason": "Không phải Python/cấu hình hỗ trợ"})
                             continue
                         if info.file_size > MAX_SINGLE_FILE_BYTES:
-                            skipped.append({"name": member, "reason": "File quá lớn (>3MB)"})
+                            skipped.append({"name": member, "reason": "File quá lớn (>5MB)"})
                             continue
                         total_extracted += info.file_size
                         count_extracted += 1
@@ -3241,19 +3465,27 @@ async def api_upload_to_workspace(
                         out_rel = flatten_unique_name(member, used_flat_names) if flat else member
                         norm, target = safe_resolve(out_rel)
                         target.parent.mkdir(parents=True, exist_ok=True)
-                        content_bytes = zf.read(info)
+                        try:
+                            content_bytes = zf.read(info)
+                        except RuntimeError as exc:
+                            skipped.append({"name": member, "reason": f"Không giải nén được: {exc}"})
+                            continue
                         target.write_bytes(content_bytes)
                         imported.append(norm)
             except zipfile.BadZipFile:
-                skipped.append({"name": raw_name, "reason": "File ZIP bị lỗi hoặc không hợp lệ"})
+                skipped.append({"name": clean_raw, "reason": "File ZIP bị lỗi hoặc không hợp lệ"})
         else:
-            if not is_allowed_filename(raw_name):
-                skipped.append({"name": raw_name, "reason": "Chỉ hỗ trợ Python & file cấu hình đi kèm"})
+            candidate_name = Path(clean_raw).name if "/" not in clean_raw else clean_raw
+            if not is_allowed_filename(candidate_name):
+                skipped.append({"name": candidate_name, "reason": "Chỉ hỗ trợ Python & file cấu hình đi kèm"})
                 continue
             if len(data) > MAX_SINGLE_FILE_BYTES:
-                skipped.append({"name": raw_name, "reason": "File vượt quá 3MB"})
+                skipped.append({"name": candidate_name, "reason": "File vượt quá 5MB"})
                 continue
-            out_rel = flatten_unique_name(raw_name, used_flat_names) if flat else Path(raw_name).name
+            if ".." in candidate_name.split("/"):
+                skipped.append({"name": candidate_name, "reason": "Đường dẫn không an toàn"})
+                continue
+            out_rel = flatten_unique_name(candidate_name, used_flat_names) if flat else candidate_name
             norm, target = safe_resolve(out_rel)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
@@ -3267,16 +3499,12 @@ async def api_upload_to_workspace(
     }
 
 
-@app.post("/api/inspect-upload")
-async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
-    """Read uploaded files or .zip archives solely for AI Chat context (with option to load into Workspace)."""
+def process_chat_inspect_items(raw_items: List[Tuple[str, bytes]]) -> Dict[str, Any]:
     results = []
-    for up in files:
-        raw_name = up.filename or "file"
-        data = await up.read()
+    for raw_name, data in raw_items:
+        raw_name = (raw_name or "file").replace("\\", "/")
         lower = raw_name.lower()
 
-        # ZIP archive inspection
         if lower.endswith(".zip"):
             try:
                 with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -3305,9 +3533,13 @@ async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
                         if len(extracted_files) >= MAX_ZIP_FILES:
                             skipped_files.append(f"{member} (vượt giới hạn)")
                             continue
-                        raw_bytes = zf.read(info)
+                        try:
+                            raw_bytes = zf.read(info)
+                        except RuntimeError:
+                            skipped_files.append(f"{member} (mã hóa/lỗi)")
+                            continue
                         total_bytes += len(raw_bytes)
-                        text = raw_bytes.decode("utf-8", errors="replace")
+                        text = decode_text_safe(raw_bytes)
                         syntax = check_python_syntax(text, member) if is_python_file(member) else {"ok": True, "error": None, "line": None}
                         extracted_files.append({
                             "path": member,
@@ -3320,7 +3552,7 @@ async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
                         })
                     att_id = store_chat_attachment({
                         "kind": "zip",
-                        "name": raw_name,
+                        "name": Path(raw_name).name,
                         "size": len(data),
                         "files": extracted_files,
                         "skipped": skipped_files[:30],
@@ -3328,7 +3560,7 @@ async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
                     results.append({
                         "id": att_id,
                         "kind": "zip",
-                        "name": raw_name,
+                        "name": Path(raw_name).name,
                         "size": len(data),
                         "file_count": len(extracted_files),
                         "python_count": sum(1 for f in extracted_files if f["is_python"]),
@@ -3348,10 +3580,9 @@ async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
             except zipfile.BadZipFile:
                 raise HTTPException(status_code=400, detail=f"File ZIP '{raw_name}' không hợp lệ hoặc bị hỏng.")
 
-        # Image upload (vision models on meoai.top)
         elif is_image_file(lower):
-            if len(data) > 5 * 1024 * 1024:
-                raise HTTPException(status_code=400, detail=f"Ảnh '{raw_name}' quá lớn (>5MB).")
+            if len(data) > 6 * 1024 * 1024:
+                raise HTTPException(status_code=400, detail=f"Ảnh '{raw_name}' quá lớn (>6MB).")
             mime = {
                 ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                 ".webp": "image/webp", ".gif": "image/gif",
@@ -3359,23 +3590,22 @@ async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
             data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
             att_id = store_chat_attachment({
                 "kind": "image",
-                "name": raw_name,
+                "name": Path(raw_name).name,
                 "size": len(data),
                 "data_url": data_url,
             })
             results.append({
                 "id": att_id,
                 "kind": "image",
-                "name": raw_name,
+                "name": Path(raw_name).name,
                 "size": len(data),
                 "data_url": data_url,
             })
 
-        # Single Python / text config file
         elif is_allowed_filename(raw_name):
             if len(data) > MAX_SINGLE_FILE_BYTES:
-                raise HTTPException(status_code=400, detail=f"File '{raw_name}' vượt quá 3MB.")
-            text = data.decode("utf-8", errors="replace")
+                raise HTTPException(status_code=400, detail=f"File '{raw_name}' vượt quá 5MB.")
+            text = decode_text_safe(data)
             syntax = check_python_syntax(text, raw_name) if is_python_file(raw_name) else {"ok": True, "error": None, "line": None}
             att_id = store_chat_attachment({
                 "kind": "file",
@@ -3404,6 +3634,55 @@ async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
             )
 
     return {"ok": True, "attachments": results}
+
+
+def decode_b64_items(items: List[B64FileItem]) -> List[Tuple[str, bytes]]:
+    decoded: List[Tuple[str, bytes]] = []
+    for it in items:
+        try:
+            raw_b64 = (it.content_b64 or "").strip()
+            if "," in raw_b64 and raw_b64.startswith("data:"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            data = base64.b64decode(raw_b64, validate=False)
+            decoded.append((it.name, data))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Dữ liệu Base64 không hợp lệ cho '{it.name}': {exc}")
+    return decoded
+
+
+@app.post("/api/upload-b64")
+async def api_upload_to_workspace_b64(req: B64WorkspaceUploadReq):
+    """WAF/Cloudflare-safe Base64 JSON upload endpoint (fixes HTTP 403 on multipart .py/.zip uploads)."""
+    if not req.files:
+        raise HTTPException(status_code=400, detail="Không có file nào để tải lên.")
+    raw_items = decode_b64_items(req.files)
+    return process_workspace_upload_items(raw_items, mode=req.mode, flat=req.flat)
+
+
+@app.post("/api/inspect-upload-b64")
+async def api_inspect_upload_for_chat_b64(req: B64ChatUploadReq):
+    """WAF/Cloudflare-safe Base64 JSON upload endpoint for AI Chat attachments."""
+    if not req.files:
+        raise HTTPException(status_code=400, detail="Không có file nào để đính kèm.")
+    raw_items = decode_b64_items(req.files)
+    return process_chat_inspect_items(raw_items)
+
+
+@app.post("/api/upload")
+async def api_upload_to_workspace(
+    files: List[UploadFile] = File(...),
+    mode: str = Form("merge"),  # "merge" | "replace"
+    flat: bool = Form(False),
+):
+    raw_items = [(up.filename or "uploaded.py", await up.read()) for up in files]
+    return process_workspace_upload_items(raw_items, mode=mode, flat=flat)
+
+
+@app.post("/api/inspect-upload")
+async def api_inspect_upload_for_chat(files: List[UploadFile] = File(...)):
+    """Read uploaded files or .zip archives solely for AI Chat context (with option to load into Workspace)."""
+    raw_items = [(up.filename or "file", await up.read()) for up in files]
+    return process_chat_inspect_items(raw_items)
 
 
 class LoadAttachmentReq(BaseModel):
@@ -3884,9 +4163,76 @@ AI_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_file_outline",
+            "description": "Xem nhanh cấu trúc AST (class, method, def, dòng bắt đầu/kết thúc) của 1 file Python lớn trước khi mở.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "workspace_diagnostics",
+            "description": "Quét toàn bộ dự án Python tìm SyntaxError và cảnh báo lỗi tiềm ẩn (bare except, mutable default, eval/exec).",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_attachment",
+            "description": "Đọc đầy đủ 1 file cụ thể nằm bên trong file ZIP hoặc tệp đã đính kèm trong tin nhắn hiện tại.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "attachment_id": {"type": "string", "description": "ID tệp đính kèm (tùy chọn)"},
+                    "path": {"type": "string", "description": "Đường dẫn file bên trong ZIP"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_file",
+            "description": "Xóa file không còn dùng trong workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "rename_file",
+            "description": "Đổi tên hoặc di chuyển file trong workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "old_path": {"type": "string"},
+                    "new_path": {"type": "string"},
+                },
+                "required": ["old_path", "new_path"],
+            },
+        },
+    },
 ]
 
-READ_ONLY_TOOL_NAMES = {"list_files", "search_in_files", "open_file", "check_python_syntax"}
+READ_ONLY_TOOL_NAMES = {
+    "list_files", "search_in_files", "open_file", "check_python_syntax",
+    "get_file_outline", "workspace_diagnostics", "read_attachment",
+}
 
 
 def sse_event(event_type: str, payload: Dict[str, Any]) -> str:
@@ -4078,8 +4424,74 @@ def execute_ai_tool(
             norm, target = safe_resolve(str(args.get("path", "")))
             if not target.exists():
                 return json.dumps({"ok": False, "error": f"Không tìm thấy '{norm}'"}, ensure_ascii=False), ui_events
-            chk = check_python_syntax(target.read_text(encoding="utf-8", errors="replace"), norm)
-            return json.dumps({"path": norm, **chk}, ensure_ascii=False), ui_events
+            txt = target.read_text(encoding="utf-8", errors="replace")
+            chk = check_python_syntax(txt, norm)
+            warns = analyze_python_static(txt, norm) if chk["ok"] and is_python_file(norm) else []
+            return json.dumps({"path": norm, **chk, "warnings": warns}, ensure_ascii=False), ui_events
+
+        if name == "get_file_outline":
+            norm, target = safe_resolve(str(args.get("path", "")))
+            if not target.exists():
+                return json.dumps({"ok": False, "error": f"Không tìm thấy '{norm}'"}, ensure_ascii=False), ui_events
+            txt = target.read_text(encoding="utf-8", errors="replace")
+            outline = extract_python_outline(txt) if is_python_file(norm) else []
+            return json.dumps(
+                {"ok": True, "path": norm, "lines": txt.count("\n") + 1, "outline": outline},
+                ensure_ascii=False,
+            ), ui_events
+
+        if name == "workspace_diagnostics":
+            report = []
+            for f in list_workspace_files():
+                if not f["is_python"]:
+                    continue
+                txt = (WORKSPACE_DIR / f["path"]).read_text(encoding="utf-8", errors="replace")
+                chk = check_python_syntax(txt, f["path"])
+                warns = analyze_python_static(txt, f["path"]) if chk["ok"] else []
+                if not chk["ok"] or warns:
+                    report.append({"path": f["path"], "syntax": chk, "warnings": warns})
+            return json.dumps(
+                {"ok": True, "total_issues_files": len(report), "issues": report},
+                ensure_ascii=False,
+            ), ui_events
+
+        if name == "read_attachment":
+            target_p = str(args.get("path", "")).strip().lstrip("/")
+            att_id_req = str(args.get("attachment_id", "")).strip()
+            s_ln = int(args.get("start_line") or 1)
+            e_ln = int(args.get("end_line") or 400)
+            candidates = [CHAT_ATTACHMENTS[att_id_req]] if att_id_req in CHAT_ATTACHMENTS else list(reversed(CHAT_ATTACHMENTS.values()))
+            for att in candidates:
+                if att.get("kind") == "file" and att.get("name") == target_p:
+                    num, s, e, tot = add_line_numbers(att["content"], s_ln, e_ln)
+                    return json.dumps({"ok": True, "path": target_p, "range": f"{s}-{e}/{tot}", "content": num}, ensure_ascii=False), ui_events
+                if att.get("kind") == "zip":
+                    for zf_item in att.get("files", []):
+                        if zf_item["path"] == target_p or zf_item["path"].endswith("/" + target_p):
+                            num, s, e, tot = add_line_numbers(zf_item["content"], s_ln, e_ln)
+                            return json.dumps({"ok": True, "zip": att["name"], "path": zf_item["path"], "range": f"{s}-{e}/{tot}", "content": num}, ensure_ascii=False), ui_events
+            return json.dumps({"ok": False, "error": f"Không tìm thấy '{target_p}' trong tệp đính kèm."}, ensure_ascii=False), ui_events
+
+        if name == "delete_file":
+            norm, target = safe_resolve(str(args.get("path", "")))
+            if not target.exists():
+                return json.dumps({"ok": False, "error": f"Không tìm thấy '{norm}'"}, ensure_ascii=False), ui_events
+            target.unlink()
+            UNDO_HISTORY.pop(norm, None)
+            return json.dumps({"ok": True, "deleted": norm}, ensure_ascii=False), ui_events
+
+        if name == "rename_file":
+            old_norm, old_target = safe_resolve(str(args.get("old_path", "")))
+            new_norm, new_target = safe_resolve(str(args.get("new_path", "")))
+            if not old_target.exists():
+                return json.dumps({"ok": False, "error": f"Không tìm thấy '{old_norm}'"}, ensure_ascii=False), ui_events
+            if not is_allowed_filename(new_norm):
+                return json.dumps({"ok": False, "error": "Định dạng tên file mới không hợp lệ."}, ensure_ascii=False), ui_events
+            new_target.parent.mkdir(parents=True, exist_ok=True)
+            old_target.rename(new_target)
+            if old_norm in UNDO_HISTORY:
+                UNDO_HISTORY[new_norm] = UNDO_HISTORY.pop(old_norm)
+            return json.dumps({"ok": True, "old_path": old_norm, "new_path": new_norm}, ensure_ascii=False), ui_events
 
         if name == "run_python":
             rel = str(args.get("path", ""))
@@ -4220,32 +4632,52 @@ Log Terminal gần nhất:
 
         opened_files: set = set()
 
+        import asyncio as _asyncio
+
+        candidate_models = [model] + [m["id"] for m in FALLBACK_MODELS if m["id"] != model][:2]
+        active_model_used = model
+
         async with httpx.AsyncClient(timeout=120.0) as client:
             for step in range(1, MAX_AGENT_STEPS + 1):
-                payload = {
-                    "model": model,
-                    "messages": convo,
-                    "tools": tools_to_use,
-                    "tool_choice": "auto",
-                    "temperature": 0.25,
-                }
-                try:
-                    resp = await client.post(
-                        f"{base_url}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {api_key}",
-                            "Content-Type": "application/json",
-                            "User-Agent": "HuyDaiXuCoderPython/3.0",
-                        },
-                        json=payload,
-                    )
-                except Exception as exc:
-                    yield sse_event("error", {"message": f"Lỗi kết nối tới meoai.top: {exc}"})
+                resp = None
+                last_err_msg = ""
+                for attempt_idx, try_model in enumerate(candidate_models):
+                    payload = {
+                        "model": try_model,
+                        "messages": convo,
+                        "tools": tools_to_use,
+                        "tool_choice": "auto",
+                        "temperature": 0.2,
+                    }
+                    try:
+                        r = await client.post(
+                            f"{base_url}/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {api_key}",
+                                "Content-Type": "application/json",
+                                "User-Agent": "HuyDaiXuCoderPython/4.0-VIP",
+                            },
+                            json=payload,
+                        )
+                    except Exception as exc:
+                        last_err_msg = f"Lỗi kết nối tới meoai.top ({try_model}): {exc}"
+                        await _asyncio.sleep(0.6 * (attempt_idx + 1))
+                        continue
+
+                    if r.status_code == 200:
+                        resp = r
+                        active_model_used = try_model
+                        break
+                    last_err_msg = f"meoai.top HTTP {r.status_code} ({try_model}): {r.text[:300]}"
+                    if r.status_code in (429, 500, 502, 503, 504, 404):
+                        await _asyncio.sleep(0.7 * (attempt_idx + 1))
+                        continue
+                    # Non-retryable (e.g. 401 bad API key)
+                    yield sse_event("error", {"message": last_err_msg})
                     return
 
-                if resp.status_code != 200:
-                    err_txt = resp.text[:400]
-                    yield sse_event("error", {"message": f"meoai.top trả về HTTP {resp.status_code}: {err_txt}"})
+                if resp is None:
+                    yield sse_event("error", {"message": last_err_msg or "Không thể kết nối AI."})
                     return
 
                 data = resp.json()
@@ -4262,13 +4694,13 @@ Log Terminal gần nhất:
                     if content_text:
                         yield sse_event("text", {"text": content_text})
                     usage = data.get("usage") or {}
-                    yield sse_event("done", {"usage": usage, "model": model, "steps": step})
+                    yield sse_event("done", {"usage": usage, "model": active_model_used, "steps": step})
                     return
 
                 # Preserve assistant message with tool_calls in conversation
                 assistant_record: Dict[str, Any] = {
                     "role": "assistant",
-                    "content": content_text,
+                    "content": content_text if content_text else None,
                     "tool_calls": tool_calls,
                 }
                 convo.append(assistant_record)
