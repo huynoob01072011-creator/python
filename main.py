@@ -81,7 +81,7 @@ PYTHON_EXTENSIONS = {".py", ".pyw", ".pyi"}
 SUPPORT_TEXT_EXTENSIONS = {
     ".txt", ".json", ".md", ".csv", ".tsv", ".toml", ".cfg", ".ini",
     ".yaml", ".yml", ".env", ".example", ".gitignore", ".html", ".htm",
-    ".css", ".js", ".sql", ".xml", ".log",
+    ".css", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".svg", ".sql", ".xml", ".log",
 }
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ALLOWED_EXTENSIONS = PYTHON_EXTENSIONS | SUPPORT_TEXT_EXTENSIONS | IMAGE_EXTENSIONS
@@ -217,7 +217,7 @@ def save_json(path: str, data) -> None:
 """,
 }
 
-app = FastAPI(title="HuyDaiXuCoderPython VIP ULTRA API", version="6.0.0")
+app = FastAPI(title="HuyDaiXuCoderPython VIP LIVE API", version="7.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -994,7 +994,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     HuyDaiXuCoderPython
                 </span>
                 <span class="hidden sm:inline-block text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                    VIP v6.0 ULTRA
+                    VIP v7.0 LIVE
                 </span>
             </div>
         </div>
@@ -1204,6 +1204,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
                             ↻ Chạy Preview
                         </button>
                     </div>
+                </div>
+                <div id="preview-route-bar" class="hidden px-2 py-1 border-b border-white/5 bg-black/40 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+                    <span class="text-[9.5px] font-mono text-slate-500 shrink-0">Route:</span>
+                    <input id="preview-route-input" type="text" value="/" class="w-28 bg-white/5 border border-white/10 rounded px-1.5 py-0.5 text-[10px] font-mono text-cyan-200 outline-none focus:border-cyan-400"
+                        onkeydown="if(event.key==='Enter') openPreviewForActive(false, this.value)">
+                    <button onclick="openPreviewForActive(false, document.getElementById('preview-route-input').value)" class="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 text-[9.5px] font-mono shrink-0">Go</button>
+                    <div id="preview-route-chips" class="flex items-center gap-1"></div>
                 </div>
                 <div id="preview-stage" class="flex-1 overflow-auto bg-[#03060c] flex items-stretch justify-center p-2">
                     <div id="preview-empty" class="m-auto text-center space-y-2 max-w-xs px-4">
@@ -2204,7 +2211,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             iframe.style.maxWidth = "100%";
         }
 
-        async function openPreviewForActive(switchTab = true) {
+        async function openPreviewForActive(switchTab = true, route = "/") {
             if (!activeFile) return;
             if (isDirty) await saveActiveFile();
             if (switchTab) switchMidTab("preview");
@@ -2219,9 +2226,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 const pv = await apiJson("/api/preview", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ path: activeFile }),
+                    body: JSON.stringify({ path: activeFile, route: route || "/" }),
                 });
                 lastPreviewData = pv;
+                const rBar = document.getElementById("preview-route-bar");
+                const rChips = document.getElementById("preview-route-chips");
+                const rInp = document.getElementById("preview-route-input");
+                if (pv.routes && pv.routes.length > 0) {
+                    rBar.classList.remove("hidden");
+                    rInp.value = pv.active_route || route || "/";
+                    rChips.innerHTML = pv.routes.slice(0, 12).map(rt => {
+                        const isAct = rt === (pv.active_route || route);
+                        return `<button onclick="openPreviewForActive(false, '${escapeAttr(rt)}')" class="whitespace-nowrap px-1.5 py-0.5 rounded text-[9.5px] font-mono border ${isAct ? "bg-emerald-500/25 border-emerald-400/40 text-emerald-200" : "bg-white/5 border-white/10 text-slate-300 hover:text-white"}">${escapeHtml(rt)}</button>`;
+                    }).join("");
+                } else {
+                    rBar.classList.add("hidden");
+                    rChips.innerHTML = "";
+                }
                 ["preview-empty", "preview-iframe", "preview-text", "preview-markdown", "preview-image-wrap"].forEach(id => {
                     document.getElementById(id).classList.add("hidden");
                 });
@@ -2443,6 +2464,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
                 });
                 (res.lines || []).forEach(l => logTerm(l.type, l.text));
                 if (res.refresh_files) await refreshFiles(false);
+                if (res.open_preview) {
+                    activeFile = res.open_preview;
+                    openPreviewForActive(true, "/");
+                }
             } catch (err) {
                 logTerm("err", err.message);
             }
@@ -4075,22 +4100,281 @@ async def api_download_workspace_zip():
 # ============================================================
 # PYTHON EXECUTION, PREVIEW & TERMINAL
 # ============================================================
+def is_python_web_app(code: str) -> bool:
+    """Detect Flask/FastAPI/Starlette/Quart/Bottle web servers that would block forever if run directly."""
+    indicators = (
+        "Flask(", "FastAPI(", "Starlette(", "Quart(", "Bottle(",
+        "uvicorn.run(", ".run(", "HTTPServer(", "make_server(",
+    )
+    has_framework = any(k in code for k in ("Flask(", "FastAPI(", "Starlette(", "Quart(", "Bottle(", "uvicorn.run("))
+    has_server = any(k in code for k in ("app.run(", "uvicorn.run(", "serve(", "HTTPServer(", "make_server(", "socketio.run("))
+    return has_framework or has_server
+
+
+def inline_html_assets(html: str, base_dir: Path) -> str:
+    """Inline sibling local CSS/JS assets so multi-file HTML projects preview cleanly inside srcdoc iframe."""
+    def repl_css(m: re.Match) -> str:
+        href = (m.group(1) or "").strip()
+        if not href or href.startswith(("http://", "https://", "//", "data:")):
+            return m.group(0)
+        cand = (base_dir / href.lstrip("/")).resolve()
+        try:
+            cand.relative_to(WORKSPACE_DIR)
+            if cand.exists() and cand.is_file() and cand.stat().st_size < 512 * 1024:
+                css_txt = cand.read_text(encoding="utf-8", errors="replace")
+                return f"<style>/* {href} */\n{css_txt}\n</style>"
+        except Exception:
+            pass
+        return m.group(0)
+
+    def repl_js(m: re.Match) -> str:
+        src = (m.group(1) or "").strip()
+        if not src or src.startswith(("http://", "https://", "//", "data:")):
+            return m.group(0)
+        cand = (base_dir / src.lstrip("/")).resolve()
+        try:
+            cand.relative_to(WORKSPACE_DIR)
+            if cand.exists() and cand.is_file() and cand.stat().st_size < 512 * 1024:
+                js_txt = cand.read_text(encoding="utf-8", errors="replace")
+                return f"<script>/* {src} */\n{js_txt}\n</script>"
+        except Exception:
+            pass
+        return m.group(0)
+
+    html = re.sub(r'<link[^>]+rel=["\']stylesheet["\'][^>]*href=["\']([^"\']+)["\'][^>]*>', repl_css, html, flags=re.IGNORECASE)
+    html = re.sub(r'<link[^>]+href=["\']([^"\']+)["\'][^>]*rel=["\']stylesheet["\'][^>]*>', repl_css, html, flags=re.IGNORECASE)
+    html = re.sub(r'<script[^>]+src=["\']([^"\']+)["\'][^>]*>\s*</script>', repl_js, html, flags=re.IGNORECASE)
+    return html
+
+
+def probe_python_web_app(target: Path, route: str = "/", timeout: int = 10) -> Dict[str, Any]:
+    """Safely load Flask/FastAPI/Starlette app without blocking on .run() and fetch route + discover all GET routes."""
+    if not route.startswith("/"):
+        route = "/" + route
+    probe_code = f"""
+import importlib.util, json, sys, traceback
+sys.path.insert(0, {repr(str(WORKSPACE_DIR))})
+sys.path.insert(0, {repr(str(target.parent))})
+
+# Prevent blocking server calls at import time
+def _noop(*a, **kw):
+    return None
+
+try:
+    import uvicorn
+    uvicorn.run = _noop
+except Exception:
+    pass
+
+try:
+    import flask
+    flask.Flask.run = _noop
+except Exception:
+    pass
+
+out = {{"ok": False, "framework": "unknown", "routes": [], "route": {repr(route)}, "status": 0, "content_type": "", "body": "", "error": ""}}
+try:
+    spec = importlib.util.spec_from_file_location("_live_preview_mod", {repr(str(target))})
+    mod = importlib.util.module_from_spec(spec)
+    mod.__name__ = "_live_preview_mod"
+    spec.loader.exec_module(mod)
+    app_obj = getattr(mod, "app", None) or getattr(mod, "application", None)
+    if app_obj is None:
+        for _k, _v in vars(mod).items():
+            if hasattr(_v, "test_client") or (hasattr(_v, "routes") and hasattr(_v, "router")):
+                app_obj = _v
+                break
+    if app_obj is None:
+        out["error"] = "Không tìm thấy biến `app` (Flask/FastAPI) trong file."
+    elif hasattr(app_obj, "test_client"):
+        out["framework"] = "Flask"
+        routes = []
+        if hasattr(app_obj, "url_map"):
+            for rule in app_obj.url_map.iter_rules():
+                methods = rule.methods or set()
+                if "GET" in methods and "<" not in rule.rule and not rule.rule.startswith("/static"):
+                    routes.append(rule.rule)
+        out["routes"] = sorted(set(routes))[:40]
+        target_route = out["route"]
+        client = app_obj.test_client()
+        resp = client.get(target_route)
+        if resp.status_code == 404 and target_route == "/" and out["routes"]:
+            target_route = out["routes"][0]
+            resp = client.get(target_route)
+        out["route"] = target_route
+        out["status"] = resp.status_code
+        out["content_type"] = resp.headers.get("Content-Type", "")
+        out["body"] = resp.get_data(as_text=True)[:120000]
+        out["ok"] = True
+    else:
+        out["framework"] = "FastAPI/ASGI"
+        routes = []
+        for r in getattr(app_obj, "routes", []):
+            p = getattr(r, "path", "")
+            m = getattr(r, "methods", set()) or set()
+            if p and "GET" in m and "{{" not in p and p not in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"):
+                routes.append(p)
+        out["routes"] = sorted(set(routes))[:40]
+        from starlette.testclient import TestClient
+        client = TestClient(app_obj)
+        target_route = out["route"]
+        resp = client.get(target_route)
+        if resp.status_code == 404 and target_route == "/" and out["routes"]:
+            target_route = out["routes"][0]
+            resp = client.get(target_route)
+        out["route"] = target_route
+        out["status"] = resp.status_code
+        out["content_type"] = resp.headers.get("content-type", "")
+        out["body"] = resp.text[:120000]
+        out["ok"] = True
+except Exception as exc:
+    out["error"] = f"{{type(exc).__name__}}: {{exc}}\\n{{traceback.format_exc()[-1200:]}}"
+
+print("__LIVE_PROBE_JSON__" + json.dumps(out, ensure_ascii=False))
+"""
+    t0 = time.perf_counter()
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", probe_code],
+            cwd=str(WORKSPACE_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+        )
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        marker = "__LIVE_PROBE_JSON__"
+        if marker in proc.stdout:
+            json_part = proc.stdout.split(marker, 1)[1].strip().splitlines()[0]
+            data = json.loads(json_part)
+            data["duration_ms"] = duration_ms
+            return data
+        return {
+            "ok": False,
+            "framework": "unknown",
+            "routes": [],
+            "route": route,
+            "status": 0,
+            "content_type": "",
+            "body": "",
+            "duration_ms": duration_ms,
+            "error": (proc.stderr or proc.stdout or "Probe thất bại").strip()[:2000],
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "framework": "unknown",
+            "routes": [],
+            "route": route,
+            "status": 0,
+            "content_type": "",
+            "body": "",
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+            "error": f"Timeout: nạp app.py quá {timeout}s (kiểm tra code chạy blocking ở ngoài `if __name__ == '__main__':`).",
+        }
+
+
+def run_node_subprocess(target: Path, timeout: int = 10) -> Dict[str, Any]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return {
+            "ok": False,
+            "available": False,
+            "stdout": "",
+            "stderr": "Máy chủ hiện tại chưa cài Node.js runtime (Render Python environment). Bạn vẫn có thể xem/sửa code JS hoặc preview file HTML/JS trên trình duyệt.",
+            "returncode": 127,
+            "duration_ms": 0,
+        }
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            [node_bin, str(target)],
+            cwd=str(WORKSPACE_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "available": True,
+            "stdout": proc.stdout[:30000],
+            "stderr": proc.stderr[:30000],
+            "returncode": proc.returncode,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "available": True,
+            "stdout": "",
+            "stderr": f"Timeout: Node.js script chạy quá {timeout} giây (server blocking).",
+            "returncode": 124,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+
 class RunReq(BaseModel):
     path: str
     timeout: int = 12
+    route: str = "/"
+    raw: bool = False
 
 
 @app.post("/api/run")
 async def api_run_python(req: RunReq):
     ensure_workspace()
+    norm, target = safe_resolve(req.path)
+    if not target.exists():
+        return {"ok": False, "stdout": "", "stderr": f"Không tìm thấy file: {norm}", "returncode": 1, "duration_ms": 0, "path": norm}
+
+    if target.suffix.lower() in (".js", ".mjs", ".cjs"):
+        res = run_node_subprocess(target, timeout=min(15, max(2, req.timeout)))
+        pv = detect_preview_content(res["stdout"], res["stderr"])
+        return {**res, "path": norm, "preview": pv}
+
+    if is_python_file(norm) and not req.raw:
+        src = target.read_text(encoding="utf-8", errors="replace")
+        if is_python_web_app(src):
+            probe = probe_python_web_app(target, route=req.route or "/", timeout=10)
+            if probe.get("ok"):
+                routes_str = ", ".join(probe.get("routes") or [probe["route"]])
+                stdout = (
+                    f"[LIVE PREVIEW — {probe['framework']}] Không block server!\n"
+                    f"GET {probe['route']} → HTTP {probe['status']} ({probe['duration_ms']}ms)\n"
+                    f"Routes tìm thấy: {routes_str}\n"
+                    f"{'-' * 50}\n"
+                    f"{(probe['body'] or '')[:1500]}"
+                )
+                pv = detect_preview_content(probe["body"], "")
+                return {
+                    "ok": probe["status"] < 500,
+                    "stdout": stdout,
+                    "stderr": "",
+                    "returncode": 0,
+                    "duration_ms": probe["duration_ms"],
+                    "path": norm,
+                    "is_web_app": True,
+                    "routes": probe.get("routes") or [],
+                    "active_route": probe["route"],
+                    "preview": {**pv, "routes": probe.get("routes") or [], "active_route": probe["route"], "framework": probe["framework"], "status": probe["status"]},
+                }
+
     timeout = max(2, min(20, req.timeout))
-    res = safe_run_python_subprocess(req.path, timeout=timeout)
+    res = safe_run_python_subprocess(norm, timeout=timeout)
     preview = detect_preview_content(res["stdout"], res["stderr"])
-    return {**res, "path": req.path, "preview": preview}
+    return {**res, "path": norm, "preview": preview}
 
 
 class PreviewReq(BaseModel):
     path: str
+    route: str = "/"
 
 
 @app.post("/api/preview")
@@ -4101,18 +4385,22 @@ async def api_preview_file(req: PreviewReq):
         raise HTTPException(status_code=404, detail=f"Không tìm thấy file '{norm}'.")
     ext = target.suffix.lower()
 
-    if is_image_file(norm):
+    if is_image_file(norm) or ext == ".svg":
+        if ext == ".svg":
+            svg_txt = target.read_text(encoding="utf-8", errors="replace")
+            return {"kind": "html", "path": norm, "ok": True, "content": f"<!DOCTYPE html><html><body style='margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#070b14'>{svg_txt}</body></html>"}
         mime = {
             ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
             ".webp": "image/webp", ".gif": "image/gif",
         }.get(ext, "image/png")
         b64 = base64.b64encode(target.read_bytes()).decode("ascii")
-        return {"kind": "image", "path": norm, "content": f"data:{mime};base64,{b64}"}
+        return {"kind": "image", "path": norm, "content": f"data:{mime};base64,{b64}", "ok": True}
 
     content = target.read_text(encoding="utf-8", errors="replace")
 
     if ext in (".html", ".htm"):
-        return {"kind": "html", "path": norm, "content": content, "ok": True}
+        inlined = inline_html_assets(content, target.parent)
+        return {"kind": "html", "path": norm, "content": inlined, "ok": True, "note": "HTML Live Preview (đã gộp CSS/JS nội bộ)"}
 
     if ext == ".md":
         return {"kind": "markdown", "path": norm, "content": content, "ok": True}
@@ -4124,6 +4412,24 @@ async def api_preview_file(req: PreviewReq):
         except Exception as exc:
             return {"kind": "text", "path": norm, "content": f"JSON lỗi: {exc}\n\n{content}", "ok": False}
 
+    if ext in (".js", ".mjs", ".cjs"):
+        res = run_node_subprocess(target, timeout=10)
+        if res["available"]:
+            pv = detect_preview_content(res["stdout"], res["stderr"])
+            return {
+                "kind": pv["kind"] if res["ok"] or res["stdout"].strip() else "error",
+                "path": norm,
+                "ok": res["ok"],
+                "content": pv["content"] if res["ok"] or res["stdout"].strip() else (res["stderr"] or "(Không có output)"),
+                "duration_ms": res["duration_ms"],
+                "note": "Node.js Output",
+            }
+        # Fallback: browser preview if JS is frontend code or show notice
+        if any(k in content for k in ("document.", "window.", "console.log")):
+            wrapped = f"""<!DOCTYPE html><html><head><meta charset='utf-8'></head><body style='background:#070b14;color:#67e8f9;font-family:monospace;padding:16px'><h3>Browser JS Preview — {norm}</h3><pre id='log'></pre><script>const _l=document.getElementById('log');const _orig=console.log;console.log=(...a)=>{{_l.textContent+=a.map(x=>typeof x==='object'?JSON.stringify(x,null,2):String(x)).join(' ')+'\n';_orig(...a);}};try{{{content}}}catch(e){{_l.style.color='#fda4af';_l.textContent+='ERROR: '+e.message;}}</script></body></html>"""
+            return {"kind": "html", "path": norm, "ok": True, "content": wrapped, "note": "Chạy JS trong Browser Sandbox (máy chủ không có Node)"}
+        return {"kind": "error", "path": norm, "ok": False, "content": res["stderr"]}
+
     if is_python_file(norm):
         chk = check_python_syntax(content, norm)
         if not chk["ok"]:
@@ -4133,48 +4439,46 @@ async def api_preview_file(req: PreviewReq):
                 "ok": False,
                 "content": f"SyntaxError tại dòng {chk['line']}: {chk['error']}\n{chk.get('text', '')}",
             }
-        # If it looks like a FastAPI / Flask app with GET /, try safe test client preview first
-        if ("FastAPI(" in content or "Flask(" in content) and "uvicorn.run" in content:
-            probe_code = f"""
-import importlib.util, sys
-sys.path.insert(0, {repr(str(WORKSPACE_DIR))})
-spec = importlib.util.spec_from_file_location("preview_mod", {repr(str(target))})
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-if hasattr(mod, "app"):
-    a = mod.app
-    if hasattr(a, "test_client"):
-        c = a.test_client()
-        r = c.get("/")
-        print(r.get_data(as_text=True))
-    else:
-        from starlette.testclient import TestClient
-        c = TestClient(a)
-        r = c.get("/")
-        print(r.text)
-"""
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-c", probe_code],
-                    cwd=str(WORKSPACE_DIR),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=8,
-                )
-                if proc.returncode == 0 and proc.stdout.strip():
-                    pv = detect_preview_content(proc.stdout, proc.stderr)
-                    return {
-                        "kind": pv["kind"],
-                        "path": norm,
-                        "ok": True,
-                        "content": pv["content"],
-                        "raw_stdout": proc.stdout,
-                        "note": "Preview qua TestClient GET /",
-                    }
-            except Exception:
-                pass
+        if is_python_web_app(content):
+            probe = probe_python_web_app(target, route=req.route or "/", timeout=10)
+            if probe.get("ok"):
+                body = probe.get("body") or ""
+                ctype = (probe.get("content_type") or "").lower()
+                if "html" in ctype or "<html" in body.lower() or "<!doctype html" in body.lower():
+                    kind = "html"
+                    out_content = inline_html_assets(body, target.parent)
+                elif "json" in ctype or (body.strip().startswith(("{", "[")) and body.strip().endswith(("}", "]"))):
+                    try:
+                        out_content = json.dumps(json.loads(body), ensure_ascii=False, indent=2)
+                        kind = "json"
+                    except Exception:
+                        out_content = body
+                        kind = "text"
+                else:
+                    out_content = body or "(Response rỗng)"
+                    kind = "text"
+                return {
+                    "kind": kind,
+                    "path": norm,
+                    "ok": probe["status"] < 500,
+                    "content": out_content,
+                    "raw_stdout": body,
+                    "routes": probe.get("routes") or [],
+                    "active_route": probe["route"],
+                    "status_code": probe["status"],
+                    "framework": probe["framework"],
+                    "duration_ms": probe["duration_ms"],
+                    "note": f"{probe['framework']} • GET {probe['route']} ({probe['status']})",
+                }
+            else:
+                return {
+                    "kind": "error",
+                    "path": norm,
+                    "ok": False,
+                    "content": probe.get("error") or "Không thể preview web app Python.",
+                    "duration_ms": probe.get("duration_ms", 0),
+                    "note": "Lỗi khởi nạp web app",
+                }
 
         res = safe_run_python_subprocess(norm, timeout=10)
         pv = detect_preview_content(res["stdout"], res["stderr"])
@@ -4471,6 +4775,24 @@ async def api_terminal(req: TerminalReq):
             except subprocess.TimeoutExpired:
                 return {"lines": [{"type": "err", "text": "Timeout: chạy quá 10 giây."}]}
         elif len(parts) >= 2:
+            raw_flag = "--raw" in parts[2:]
+            norm_t, target_t = safe_resolve(parts[1])
+            if target_t.exists() and is_python_file(norm_t) and not raw_flag:
+                src_t = target_t.read_text(encoding="utf-8", errors="replace")
+                if is_python_web_app(src_t):
+                    probe = probe_python_web_app(target_t, route="/", timeout=10)
+                    if probe.get("ok"):
+                        routes_list = probe.get("routes") or [probe["route"]]
+                        lines = [
+                            {"type": "ok", "text": f"🚀 [{probe['framework']} LIVE] {norm_t} khởi nạp thành công ({probe['duration_ms']}ms) — không bị Timeout!"},
+                            {"type": "ok", "text": f"   GET {probe['route']} → HTTP {probe['status']} ({probe.get('content_type','')})"},
+                            {"type": "sys", "text": f"   Routes ({len(routes_list)}): {', '.join(routes_list[:15])}"},
+                            {"type": "sys", "text": "   👉 Bấm nút 'Preview' để xem giao diện & chuyển route trực tiếp!"},
+                        ]
+                        body_preview = (probe.get("body") or "").strip().splitlines()[:20]
+                        lines += [{"type": "ok", "text": f"   {l[:140]}"} for l in body_preview]
+                        return {"lines": lines, "refresh_files": True, "open_preview": norm_t}
+                    return {"lines": [{"type": "err", "text": f"❌ Lỗi nạp {norm_t}: {probe.get('error','')}"}]}
             res = safe_run_python_subprocess(parts[1], timeout=12)
             lines = [{"type": "sys", "text": f"[RUN] {parts[1]} ({res['duration_ms']}ms, exit={res['returncode']})"}]
             if res["stdout"]:
@@ -4505,6 +4827,21 @@ async def api_terminal(req: TerminalReq):
             res = run_pip_command(pip_args[:4], timeout=15)
             return {"lines": res["lines"]}
         return {"lines": [{"type": "err", "text": f"Lệnh pip '{sub}' không hỗ trợ. Dùng: install, uninstall, list, freeze, show."}]}
+
+    if cmd in ("node", "nodejs") and len(parts) >= 2:
+        try:
+            norm_n, target_n = safe_resolve(parts[1])
+            if not target_n.exists():
+                return {"lines": [{"type": "err", "text": f"node: không tìm thấy {norm_n}"}]}
+            res = run_node_subprocess(target_n, timeout=10)
+            lines = [{"type": "sys", "text": f"[NODE] {norm_n} ({res['duration_ms']}ms, exit={res['returncode']})"}]
+            if res["stdout"]:
+                lines += [{"type": "ok", "text": l} for l in res["stdout"].splitlines()[:100]]
+            if res["stderr"]:
+                lines += [{"type": "err", "text": l} for l in res["stderr"].splitlines()[:100]]
+            return {"lines": lines}
+        except HTTPException as e:
+            return {"lines": [{"type": "err", "text": e.detail}]}
 
     return {"lines": [{"type": "err", "text": f"Lệnh không hỗ trợ: '{cmd}'. Gõ 'help' để xem danh sách."}]}
 
