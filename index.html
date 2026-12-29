@@ -389,6 +389,7 @@
         <button class="btn-auto off" id="btnToggleAuto">⚡ Bật Auto Cược</button>
       </div>
       <div class="auto-status" id="autoStatus">Auto: TẮT</div>
+      <div class="setting-hint" id="autoDiagLine" style="margin-top:6px;padding:6px 10px;border-radius:8px;background:#f8fafc;border:1px dashed #cbd5e1;display:none"></div>
     </div>
 
     <!-- LIVE SESSION & HAZARD -->
@@ -713,12 +714,14 @@ function render(s){
   const pv=$('predVal'), ps=$('predSub');
   const p = s.current_prediction;
   const conf = s.current_confidence || 0;
+  const calTxt = vip.calibration_factor != null ? ` · Cal ${Number(vip.calibration_factor).toFixed(2)}` : '';
+  const cfTxt = vip.is_coin_flip_zone ? ' · Vùng nhiễu' : '';
   if (p==='TAI'){
     pv.textContent='🔵 TÀI'; pv.className='pred-big tai';
-    ps.textContent=`Tự tin: ${(conf*100).toFixed(1)}% (T ${vip.prob_tai??50}% / X ${vip.prob_xiu??50}%) · ${vip.do_tin_cay||''}`;
+    ps.textContent=`Tự tin: ${(conf*100).toFixed(1)}% (T ${vip.prob_tai??50}% / X ${vip.prob_xiu??50}%) · ${vip.do_tin_cay||''}${calTxt}${cfTxt}`;
   } else if (p==='XIU'){
     pv.textContent='🔴 XỈU'; pv.className='pred-big xiu';
-    ps.textContent=`Tự tin: ${(conf*100).toFixed(1)}% (T ${vip.prob_tai??50}% / X ${vip.prob_xiu??50}%) · ${vip.do_tin_cay||''}`;
+    ps.textContent=`Tự tin: ${(conf*100).toFixed(1)}% (T ${vip.prob_tai??50}% / X ${vip.prob_xiu??50}%) · ${vip.do_tin_cay||''}${calTxt}${cfTxt}`;
   } else {
     pv.textContent = hist.length<10 ? `Chờ (${hist.length}/10)` : 'Chưa có dự đoán';
     pv.className='pred-big empty'; ps.textContent='Đang tích lũy...';
@@ -805,17 +808,28 @@ function render(s){
       <td style="text-align:right;color:#6b7280;font-size:11px">${timeStr(b.ts)}</td>
     </tr>`).join('') : '<tr><td colspan="7" class="table-empty">Chưa có ván cược nào</td></tr>';
 
-  const st=$('autoStatus'), btn=$('btnToggleAuto');
+  const st=$('autoStatus'), btn=$('btnToggleAuto'), diag=$('autoDiagLine');
   const pauseTxt = Number(s.max_losses) === 0 ? 'không nghỉ (chạy xuyên)' : `thua ${s.consecutive_losses}/${s.max_losses}`;
   if (!s.auto_bet){
     btn.textContent='⚡ Bật Auto Cược'; btn.className='btn-auto off'; st.className='auto-status';
     st.textContent='Auto: TẮT · đóng tab vẫn giữ kết nối ngầm, bấm Đăng xuất để ngừng hẳn';
   } else if (s.auto_paused){
-    btn.textContent='⏸ Đang nghỉ (chờ thắng)'; btn.className='btn-auto paused'; st.className='auto-status paused';
-    st.textContent=`⏸ TẠM NGHỈ · thua ${s.consecutive_losses} tay · paper ${s.paper_wins}/${s.paper_bets} · tự bật lại khi AI đúng`;
+    btn.textContent='▶️ Bỏ nghỉ & Chạy tiếp'; btn.className='btn-auto paused'; st.className='auto-status paused';
+    st.textContent=`⏸ TẠM NGHỈ · thua ${s.consecutive_losses} tay · paper ${s.paper_wins}/${s.paper_bets} · bấm nút trên để chạy lại ngay hoặc chờ AI đoán đúng`;
   } else {
     btn.textContent='🛑 Tắt Auto Cược'; btn.className='btn-auto on'; st.className='auto-status active';
     st.textContent=`✅ ĐANG AUTO NGẦM [${s.strategy_mode}] · ${fmt(s.base_bet)}đ/ván · minConf ${(s.min_confidence*100).toFixed(0)}% · ${pauseTxt} · đóng tab vẫn đặt`;
+  }
+
+  const dParts = [];
+  if (s.last_tick_state) dParts.push(`State: ${s.last_tick_state}` + (s.last_tick_countdown!=null?` (${Math.round(s.last_tick_countdown)}s)`:''));
+  if (s.last_bet_status) dParts.push(`Lệnh cuối: ${s.last_bet_status}` + (s.last_bet_error?` (${s.last_bet_error})`:''));
+  if (s.last_skip_reason) dParts.push(`Lý do bỏ/chờ: ${s.last_skip_reason}`);
+  if (dParts.length){
+    diag.style.display = 'block';
+    diag.textContent = '🔎 Chẩn đoán: ' + dParts.join(' · ');
+  } else {
+    diag.style.display = 'none';
   }
 
   const last10 = hist.slice(-10).reverse();
@@ -897,11 +911,11 @@ $('btnSaveSettings').addEventListener('click', async () => {
   try {
     const r = await fetch(API.settings, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
     const d = await r.json();
-    if (d.success){
+    if (r.ok && d.success){
       btn.textContent='✅ Đã lưu'; btn.classList.add('saved');
       setTimeout(()=>{ btn.textContent='💾 Lưu cài đặt'; btn.classList.remove('saved'); }, 1800);
       refresh();
-    } else alert('Lỗi lưu cài đặt');
+    } else alert(d.message || 'Lỗi lưu cài đặt');
   } catch(e){ alert('Lỗi kết nối server'); }
 });
 
@@ -909,9 +923,17 @@ $('btnToggleAuto').addEventListener('click', async () => {
   const payload = collectSettingsPayload();
   if (payload.base_bet < 1000){ alert('Tiền cược tối thiểu 1.000đ'); return; }
   try {
-    const st = await (await fetch(API.state, {credentials:'same-origin'})).json();
-    payload.auto_bet = !st.auto_bet;
-    await fetch(API.settings, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    const sr = await fetch(API.state, {credentials:'same-origin'});
+    const st = await sr.json();
+    if (st.auto_bet && st.auto_paused){
+      payload.resume_auto = true;
+      payload.auto_bet = true;
+    } else {
+      payload.auto_bet = !st.auto_bet;
+    }
+    const r = await fetch(API.settings, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    const d = await r.json();
+    if (!r.ok || !d.success){ alert(d.message || 'Không thể bật/tắt auto'); return; }
     refresh();
   } catch(e){ alert('Lỗi toggle auto'); }
 });

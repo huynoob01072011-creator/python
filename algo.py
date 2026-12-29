@@ -3057,6 +3057,7 @@ def _vote_core(idx, hist):
         seg = hist[-w:]
         return "TAI" if seg.count("TAI") > seg.count("XIU") else "XIU"
     if idx <= 14:
+        # Đa dạng ngưỡng bẻ cầu bệt (2..6) + kiểm tra switch-rate
         last = hist[-1]
         cnt = 0
         for v in reversed(hist):
@@ -3064,23 +3065,39 @@ def _vote_core(idx, hist):
                 cnt += 1
             else:
                 break
-        if cnt >= 3:
+        thr = 2 + ((idx - 8) % 5)
+        if idx >= 13:
+            sw = _switch_rate_py(hist[-min(n, 14):])
+            if cnt >= 2 and sw >= 0.55:
+                return "XIU" if last == "TAI" else "TAI"
+            return last
+        if cnt >= thr:
             return "XIU" if last == "TAI" else "TAI"
         return last
     if idx <= 21:
+        # Đa dạng độ dài kiểm tra cầu 1-1 đảo nhịp
+        alt_need = 2 + (idx - 15)
+        if n >= alt_need + 1:
+            tail = hist[-(alt_need + 1):]
+            if all(tail[j] != tail[j + 1] for j in range(alt_need)):
+                return "TAI" if hist[-1] == "XIU" else "XIU"
         l3 = hist[-3:]
         if l3[0] == l3[2] and l3[1] != l3[0]:
             return l3[1]
-        return "TAI" if hist[-1] == "XIU" else "XIU"
+        return hist[-1] if n >= 8 and _switch_rate_py(hist[-8:]) < 0.45 else flip_tx(hist[-1])
     if idx <= 28:
         w = 8 + (idx - 22)
         seg = hist[-w:]
         return "TAI" if seg.count("TAI") > seg.count("XIU") else "XIU"
+    # Cores 29..35: kết hợp mean-reversion ở biên & theo đa số ở vùng giữa
     w = 5 + (idx - 29)
     seg = hist[-w:]
     tai, xiu = seg.count("TAI"), seg.count("XIU")
     if tai == xiu:
         return hist[-1]
+    ratio = tai / w
+    if idx >= 32 and (ratio >= 0.72 or ratio <= 0.28):
+        return "XIU" if tai > xiu else "TAI"
     return "TAI" if tai > xiu else "XIU"
 
 
@@ -3335,10 +3352,11 @@ def _online_logistic_predict_and_update(
     hist: Sequence[str],
     totals: Sequence[Optional[int]],
     actual: Optional[str] = None,
+    update_only: bool = False,
 ) -> Optional[tuple[str, float]]:
     """
-    Logistic Regression online thuần Python (SGD + L2) học cả xu hướng lẫn bẻ cầu.
-    Không cần numpy/sklearn nên luôn chạy mượt ở mọi môi trường.
+    Logistic Regression online thuần Python (AdaGrad + L2) học cả xu hướng lẫn bẻ cầu.
+    Tự giảm bước học khi gặp nhiễu & co xác suất về 50% khi mẫu còn ít.
     """
     if len(hist) < 12:
         return None
@@ -3382,32 +3400,44 @@ def _online_logistic_predict_and_update(
         x_prev = _feat(hist[:-1], totals[:-1] if totals else [])
         y = 1.0 if actual == "TAI" else 0.0
         w = model_state.setdefault("w", [0.0] * len(x_prev))
+        g2 = model_state.setdefault("g2", [1.0] * len(x_prev))
         if len(w) != len(x_prev):
             w = [0.0] * len(x_prev)
+            g2 = [1.0] * len(x_prev)
             model_state["w"] = w
+            model_state["g2"] = g2
         z = sum(wi * xi for wi, xi in zip(w, x_prev))
-        p = _sigmoid(max(-20.0, min(20.0, z)))
+        p = _sigmoid(max(-16.0, min(16.0, z)))
         err = p - y
-        lr = float(model_state.get("lr", 0.08))
-        l2 = float(model_state.get("l2", 0.015))
+        lr = float(model_state.get("lr", 0.09))
+        l2 = float(model_state.get("l2", 0.04))
         for j in range(len(w)):
-            reg = l2 * w[j] if j > 0 else 0.0
-            w[j] -= lr * (err * x_prev[j] + reg)
-            w[j] = max(-3.5, min(3.5, w[j]))
+            reg = l2 * w[j] if j > 0 else l2 * 0.25 * w[j]
+            grad = err * x_prev[j] + reg
+            g2[j] = 0.92 * g2[j] + 0.08 * (grad * grad) + 1e-4
+            step = lr / math.sqrt(g2[j] + 0.25)
+            w[j] = max(-2.2, min(2.2, w[j] - step * grad))
         model_state["steps"] = int(model_state.get("steps", 0)) + 1
+        if update_only:
+            return None
 
     x = _feat(hist, totals)
     w = model_state.get("w")
     if not w or len(w) != len(x):
         return None
     z = sum(wi * xi for wi, xi in zip(w, x))
-    p_tai = _sigmoid(max(-20.0, min(20.0, z)))
+    p_raw = _sigmoid(max(-16.0, min(16.0, z)))
     steps = int(model_state.get("steps", 0))
-    if steps < 5 or abs(p_tai - 0.5) < 0.02:
+    if steps < 6:
+        return None
+    # Warmup damping: khi < 25 bước, kéo xác suất mềm về 0.5 để tránh quá tự tin sớm
+    warm = min(1.0, steps / 25.0)
+    p_tai = 0.5 + (p_raw - 0.5) * warm
+    if abs(p_tai - 0.5) < 0.02:
         return None
     if p_tai >= 0.5:
-        return ("TAI", min(0.92, max(0.51, p_tai)))
-    return ("XIU", min(0.92, max(0.51, 1.0 - p_tai)))
+        return ("TAI", min(0.86, max(0.51, p_tai)))
+    return ("XIU", min(0.86, max(0.51, 1.0 - p_tai)))
 
 
 # =========================================================================== #
@@ -3955,6 +3985,7 @@ class SuperVIPPredictor:
         self.recent_pred_probs: list[tuple[float, int]] = []  # (p_tai, y_true) để tính Brier live
         self.consec_ai_losses = 0
         self.auto_flip_active = False
+        self.flip_cooldown = 0
 
         # Trọng số 35 Core LC79 gốc
         self.core_weights: dict[str, float] = {f"core_{i:02d}": 1.0 for i in range(1, 36)}
@@ -3966,19 +3997,20 @@ class SuperVIPPredictor:
         self.algo_meta: dict[str, dict] = {}
         self._init_algo_meta()
 
-        # Trọng số cấp Pool (theo dõi riêng hiệu quả từng nhóm)
+        # Trọng số cấp Pool (theo dõi riêng hiệu quả + Brier từng nhóm)
         self.pool_stats: dict[str, dict] = {
-            "THEO_CAU": {"wins": 0, "total": 0, "ewma": 0.5, "weight": 1.0},
-            "BE_CAU": {"wins": 0, "total": 0, "ewma": 0.5, "weight": 1.0},
-            "CORE_35": {"wins": 0, "total": 0, "ewma": 0.5, "weight": 0.8},
-            "ML_HDX": {"wins": 0, "total": 0, "ewma": 0.5, "weight": 1.2},
+            "THEO_CAU": {"wins": 0, "total": 0, "ewma": 0.5, "brier_ewma": 0.25, "weight": 1.0},
+            "BE_CAU": {"wins": 0, "total": 0, "ewma": 0.5, "brier_ewma": 0.25, "weight": 1.0},
+            "CORE_35": {"wins": 0, "total": 0, "ewma": 0.5, "brier_ewma": 0.25, "weight": 0.8},
+            "ML_HDX": {"wins": 0, "total": 0, "ewma": 0.5, "brier_ewma": 0.25, "weight": 1.1},
         }
 
-        # Trạng thái Online Logistic thuần Python
-        self.online_lr_state: dict = {"lr": 0.08, "l2": 0.015, "steps": 0}
+        # Trạng thái Online Logistic thuần Python (AdaGrad + L2)
+        self.online_lr_state: dict = {"lr": 0.09, "l2": 0.04, "steps": 0}
 
-        # Cache dự đoán theo session_id
+        # Cache dự đoán theo session_id và cache dự đoán live mới nhất
         self.prediction_cache: dict[str, dict] = {}
+        self._latest_pred_cache: dict[tuple, dict] = {}
 
         # HDX Ultimate AI SQLite + ML Ensemble Engine
         self.hdx_history: Optional[HistoryManager] = None
@@ -3988,49 +4020,49 @@ class SuperVIPPredictor:
     def _init_algo_meta(self) -> None:
         defs = [
             # --- LC79 original 13 methods ---
-            ("markov", "theo_cau", 1.8),
-            ("streak", "hybrid", 1.6),
-            ("ngram2", "theo_cau", 1.4),
-            ("ngram3", "theo_cau", 2.0),
-            ("ngram4", "theo_cau", 1.7),
+            ("markov", "theo_cau", 1.6),
+            ("streak", "hybrid", 1.5),
+            ("ngram2", "theo_cau", 1.3),
+            ("ngram3", "theo_cau", 1.8),
+            ("ngram4", "theo_cau", 1.6),
             ("freq5", "be_cau", 1.0),
-            ("freq8", "be_cau", 1.4),
-            ("freq12", "be_cau", 1.7),
-            ("freq20", "be_cau", 1.9),
-            ("momentum", "theo_cau", 1.6),
-            ("alternating", "theo_cau", 2.2),
-            ("rsi", "be_cau", 1.5),
-            ("bollinger", "be_cau", 1.6),
+            ("freq8", "be_cau", 1.3),
+            ("freq12", "be_cau", 1.6),
+            ("freq20", "be_cau", 1.8),
+            ("momentum", "theo_cau", 1.5),
+            ("alternating", "theo_cau", 2.0),
+            ("rsi", "be_cau", 1.4),
+            ("bollinger", "be_cau", 1.5),
             # --- NEW Theo Cầu specialists ---
-            ("tc_cau_bet", "theo_cau", 2.2),
-            ("tc_cau_1_1", "theo_cau", 2.1),
-            ("tc_cau_2_2", "theo_cau", 2.0),
-            ("tc_cau_cyclic", "theo_cau", 1.9),
-            ("tc_ema_trend", "theo_cau", 1.8),
-            ("tc_markov2", "theo_cau", 1.9),
-            ("tc_markov3", "theo_cau", 1.8),
-            ("tc_dice_momentum", "theo_cau", 1.5),
-            ("tc_autocorr", "theo_cau", 1.7),
-            ("tc_recent_dom", "theo_cau", 1.5),
-            ("tc_ngram_decay", "theo_cau", 2.1),
+            ("tc_cau_bet", "theo_cau", 2.0),
+            ("tc_cau_1_1", "theo_cau", 2.0),
+            ("tc_cau_2_2", "theo_cau", 1.9),
+            ("tc_cau_cyclic", "theo_cau", 1.8),
+            ("tc_ema_trend", "theo_cau", 1.7),
+            ("tc_markov2", "theo_cau", 1.8),
+            ("tc_markov3", "theo_cau", 1.7),
+            ("tc_dice_momentum", "theo_cau", 1.4),
+            ("tc_autocorr", "theo_cau", 1.6),
+            ("tc_recent_dom", "theo_cau", 1.4),
+            ("tc_ngram_decay", "theo_cau", 2.0),
             # --- NEW Bẻ Cầu / Anti-Trap specialists ---
-            ("bc_hazard", "be_cau", 2.4),
-            ("bc_max_streak", "be_cau", 2.2),
-            ("bc_break_1_1", "be_cau", 2.1),
-            ("bc_zscore15", "be_cau", 1.7),
-            ("bc_zscore25", "be_cau", 1.9),
-            ("bc_zscore40", "be_cau", 1.7),
-            ("bc_dice_extreme", "be_cau", 1.8),
-            ("bc_pattern_trap", "be_cau", 2.3),
-            ("bc_ema_stretch", "be_cau", 1.9),
-            ("bc_multi_rsi", "be_cau", 1.8),
-            ("bc_vol_shock", "be_cau", 1.7),
-            ("bc_anti_crowd", "be_cau", 2.3),
-            ("bc_entropy_drop", "be_cau", 1.8),
-            ("bc_choppy_fade", "be_cau", 1.9),
-            ("bc_mirror_trap", "be_cau", 1.6),
+            ("bc_hazard", "be_cau", 2.1),
+            ("bc_max_streak", "be_cau", 1.9),
+            ("bc_break_1_1", "be_cau", 1.9),
+            ("bc_zscore15", "be_cau", 1.6),
+            ("bc_zscore25", "be_cau", 1.7),
+            ("bc_zscore40", "be_cau", 1.6),
+            ("bc_dice_extreme", "be_cau", 1.6),
+            ("bc_pattern_trap", "be_cau", 2.0),
+            ("bc_ema_stretch", "be_cau", 1.7),
+            ("bc_multi_rsi", "be_cau", 1.6),
+            ("bc_vol_shock", "be_cau", 1.5),
+            ("bc_anti_crowd", "be_cau", 2.0),
+            ("bc_entropy_drop", "be_cau", 1.6),
+            ("bc_choppy_fade", "be_cau", 1.7),
+            ("bc_mirror_trap", "be_cau", 1.5),
             # --- Online ML ---
-            ("online_logistic", "ml", 2.4),
+            ("online_logistic", "ml", 2.2),
         ]
         for name, cat, base_w in defs:
             self.algo_meta[name] = {
@@ -4040,6 +4072,7 @@ class SuperVIPPredictor:
                 "wins": 0,
                 "total": 0,
                 "ewma": 0.5,
+                "brier_ewma": 0.25,
             }
 
     def _init_hdx(self, db_path: Optional[Path | str] = None, model_dir: Optional[Path | str] = None) -> None:
@@ -4057,6 +4090,11 @@ class SuperVIPPredictor:
                 self.totals.append(int(s.total) if s.total is not None else None)
                 self.dices.append(s.dice)
                 self.session_ids.append(s.session_id)
+            # Warm-start online weights từ lịch sử cũ (chống leakage: chỉ dùng prev_hist[:i])
+            if len(self.history) >= 12:
+                start_idx = max(6, len(self.history) - 220)
+                for idx in range(start_idx, len(self.history)):
+                    self._online_update_locked(self.history[:idx], self.totals[:idx], self.history[idx])
         except Exception as exc:
             self.hdx_init_error = f"{exc.__class__.__name__}: {exc}"
         else:
@@ -4131,41 +4169,57 @@ class SuperVIPPredictor:
 
         return votes
 
-    def _pool_prob(self, votes: dict[str, tuple[str, float]], category: str) -> tuple[Optional[float], float, int]:
-        """Trả (p_tai, total_weight, count) cho 1 nhóm thuật toán."""
-        tai_s = xiu_s = 0.0
+    def _pool_prob(
+        self,
+        votes: dict[str, tuple[str, float]],
+        category: str,
+        last_side: Optional[str] = None,
+    ) -> tuple[Optional[float], float, int]:
+        """
+        Trả (p_tai, total_weight, count) cho 1 nhóm thuật toán.
+        Sử dụng linear opinion pool đúng xác suất kèm Bayesian prior ở 0.5 để tránh
+        lỗi 1 phiếu yếu 52% bị thổi phồng thành 100% như phép chia tai_s/(tai_s+xiu_s).
+        """
+        weighted_p = 0.0
+        total_w = 0.0
         cnt = 0
         for name, (vote, conf) in votes.items():
             meta = self.algo_meta.get(name)
             if not meta:
                 continue
             cat = meta["category"]
-            if category == "theo_cau":
-                if cat not in ("theo_cau", "hybrid"):
+            if cat == "hybrid":
+                # Tách streak đúng bản chất: cùng chiều phiên trước -> THEO CẦU, ngược chiều -> BẺ CẦU
+                is_follow = (last_side is not None and vote == last_side)
+                if category == "theo_cau" and not is_follow:
                     continue
-            elif category == "be_cau":
-                if cat not in ("be_cau", "hybrid"):
+                if category == "be_cau" and is_follow:
+                    continue
+                if category not in ("theo_cau", "be_cau"):
                     continue
             elif cat != category:
                 continue
-            # Với phương pháp hybrid (như _streak), tách nhẹ theo ngữ cảnh
+
+            c = max(0.50, min(0.95, float(conf)))
+            p_i = c if vote == "TAI" else (1.0 - c)
             w = float(meta["weight"])
-            # Ưu tiên những thuật toán có EWMA tốt hơn 50%
-            ewma = float(meta["ewma"])
-            w_eff = w * max(0.25, min(2.2, 1.0 + (ewma - 0.5) * 2.8))
-            score = max(0.05, min(1.0, float(conf))) * w_eff
-            if vote == "TAI":
-                tai_s += score
-            else:
-                xiu_s += score
+            # Trọng số theo kỹ năng Brier EWMA (tốt hơn 0.25 mới được tăng, tệ hơn thì giảm mạnh)
+            b_ewma = float(meta.get("brier_ewma", 0.25))
+            skill_mult = max(0.25, min(2.0, 1.0 + (0.25 - b_ewma) * 10.0))
+            w_eff = w * skill_mult
+            weighted_p += w_eff * p_i
+            total_w += w_eff
             cnt += 1
-        total = tai_s + xiu_s
-        if total <= 0:
+        if cnt == 0 or total_w <= 0:
             return None, 0.0, 0
-        return tai_s / total, total, cnt
+        # Prior trung tính ở 0.5 giúp pool ít phiếu không nhảy cực đoan 0%/100%
+        prior_w = 1.8
+        p_tai = (0.5 * prior_w + weighted_p) / (prior_w + total_w)
+        return p_tai, total_w, cnt
 
     def _cores_prob(self, hist: Sequence[str]) -> tuple[Optional[float], float, int]:
-        tai_s = xiu_s = 0.0
+        weighted_p = 0.0
+        total_w = 0.0
         cnt = 0
         for i in range(1, 36):
             v = _vote_core(i, hist)
@@ -4173,15 +4227,19 @@ class SuperVIPPredictor:
                 continue
             key = f"core_{i:02d}"
             w = float(self.core_weights.get(key, 1.0))
-            if v == "TAI":
-                tai_s += w
-            else:
-                xiu_s += w
+            ewma = float(self.core_stats.get(key, {}).get("ewma", 0.5))
+            # Core bỏ phiếu nhị phân không có confidence -> ánh xạ mềm quanh 0.5 theo EWMA thực tế
+            edge = max(0.02, min(0.18, 0.06 + max(0.0, ewma - 0.5) * 0.45))
+            p_i = 0.5 + edge if v == "TAI" else 0.5 - edge
+            w_eff = w * max(0.25, min(1.8, 1.0 + (ewma - 0.5) * 2.5))
+            weighted_p += w_eff * p_i
+            total_w += w_eff
             cnt += 1
-        total = tai_s + xiu_s
-        if total <= 0:
+        if cnt == 0 or total_w <= 0:
             return None, 0.0, 0
-        return tai_s / total, total, cnt
+        prior_w = 6.0
+        p_tai = (0.5 * prior_w + weighted_p) / (prior_w + total_w)
+        return p_tai, total_w, cnt
 
     def _hdx_ml_predict(self) -> dict:
         """Gọi HDX Ultimate AI PredictionEngine (nếu đủ dữ liệu & có sklearn/numpy)."""
@@ -4230,6 +4288,7 @@ class SuperVIPPredictor:
         mode: str = "AUTO_VIP",
         enable_auto_flip: bool = True,
         min_history: int = MIN_TRAIN_VIP,
+        use_latest_cache: bool = False,
     ) -> dict:
         if mode not in STRATEGY_MODES:
             mode = "AUTO_VIP"
@@ -4238,21 +4297,36 @@ class SuperVIPPredictor:
             hist = list(self.history)
             totals = list(self.totals)
             n = len(hist)
+            last_sid = self.session_ids[-1] if self.session_ids else None
             pool_snapshot = {k: dict(v) for k, v in self.pool_stats.items()}
             consec_losses = self.consec_ai_losses
             last_flip = self.auto_flip_active
+            flip_cd = self.flip_cooldown
+            live_brier = self._live_brier()
+            live_brier_n = len(self.recent_pred_probs)
+            recent_brier = self._live_brier(window=30)
+            cache_key = (n, last_sid, mode, 1 if enable_auto_flip else 0, consec_losses, flip_cd)
+            if use_latest_cache and cache_key in self._latest_pred_cache:
+                return self._latest_pred_cache[cache_key]
 
         if n < min_history:
-            return {
+            res_nd = {
                 "prediction": None,
                 "prediction_vi": "NO_DATA",
                 "confidence": 0.0,
-                "prob_tai": 0.5,
-                "prob_xiu": 0.5,
+                "prob_tai": 50.0,
+                "prob_xiu": 50.0,
+                "raw_prob_tai": 50.0,
+                "calibration_factor": 1.0,
+                "is_coin_flip_zone": True,
+                "engine_version": "SUPER_VIP_V2",
                 "mode": mode,
                 "regime": detect_regime(hist, totals, 0.5),
-                "break_hazard": 0.5,
+                "break_hazard": 50.0,
+                "empirical_break_prob": 50.0,
                 "auto_flipped": False,
+                "flip_reason": "",
+                "consec_ai_losses": consec_losses,
                 "do_tin_cay": "NONE",
                 "trang_thai": "NO_DATA",
                 "pools": {},
@@ -4266,16 +4340,20 @@ class SuperVIPPredictor:
                 "votes_count": 0,
                 "votes_tai": 0,
                 "votes_xiu": 0,
+                "disagreement": 0.0,
                 "top_algos": [],
                 "all_votes": [],
                 "history_len": n,
                 "warning_disagree": False,
-                "live_brier": self._live_brier(),
+                "live_brier": live_brier,
+                "last_flip_state": last_flip,
             }
+            return res_nd
 
+        last_side = hist[-1] if hist else None
         votes = self._evaluate_all_signals(hist, totals)
-        p_tc, w_tc, c_tc = self._pool_prob(votes, "theo_cau")
-        p_bc, w_bc, c_bc = self._pool_prob(votes, "be_cau")
+        p_tc, w_tc, c_tc = self._pool_prob(votes, "theo_cau", last_side=last_side)
+        p_bc, w_bc, c_bc = self._pool_prob(votes, "be_cau", last_side=last_side)
         p_core, w_core, c_core = self._cores_prob(hist)
         p_olr = None
         if "online_logistic" in votes:
@@ -4301,39 +4379,39 @@ class SuperVIPPredictor:
         wt_tc = float(pool_snapshot["THEO_CAU"]["weight"])
         wt_bc = float(pool_snapshot["BE_CAU"]["weight"])
         wt_core = float(pool_snapshot["CORE_35"]["weight"]) * 0.55
-        wt_ml = float(pool_snapshot["ML_HDX"]["weight"]) * (1.25 if ml_info.get("available") else 0.75)
+        wt_ml = float(pool_snapshot["ML_HDX"]["weight"]) * (1.25 if ml_info.get("available") else 0.80)
 
         if mode == "THEO_CAU":
-            wt_tc *= 2.8
+            wt_tc *= 2.6
             wt_bc *= 0.35
-            wt_core *= 0.8
+            wt_core *= 0.80
             wt_ml *= 1.0
         elif mode == "BE_CAU":
             wt_tc *= 0.30
-            wt_bc *= 3.0
+            wt_bc *= 2.8
             wt_core *= 0.65
-            wt_ml *= 0.9
+            wt_ml *= 0.90
         else:  # AUTO_VIP hoặc HYBRID_CONTRARIAN
             rc = regime["code"]
             if rc == "HIGH_VOLATILITY_TRAP":
-                wt_bc *= 2.2
+                wt_bc *= 2.0
                 wt_tc *= 0.55
             elif rc == "CHOP_BREAK":
-                wt_bc *= 1.65
-                wt_tc *= 0.75
+                wt_bc *= 1.50
+                wt_tc *= 0.80
             elif rc == "BET_TREND":
                 wt_tc *= 1.55
-                wt_bc *= 0.8 + break_hazard * 0.65
+                wt_bc *= 0.75 + break_hazard * 0.55
             elif rc == "PINGPONG_11":
-                wt_tc *= 1.25
-                wt_bc *= 1.20
+                wt_tc *= 1.30
+                wt_bc *= 1.15
             elif rc == "PAIR_22":
                 wt_tc *= 1.35
-                wt_bc *= 0.95
+                wt_bc *= 0.90
 
-            # Boost liên tục theo break_hazard
-            wt_bc *= 0.65 + break_hazard * 1.15
-            wt_tc *= 1.35 - break_hazard * 0.65
+            # Boost mềm liên tục theo break_hazard
+            wt_bc *= 0.72 + break_hazard * 0.90
+            wt_tc *= 1.28 - break_hazard * 0.55
 
         # Gom xác suất có trọng số
         components: list[tuple[str, float, float]] = []
@@ -4347,63 +4425,83 @@ class SuperVIPPredictor:
             components.append(("ML_HDX", p_ml, wt_ml))
 
         if not components:
-            p_tai = 0.5
+            p_raw = 0.5
             disagreement = 0.0
         else:
             sum_w = sum(w for _, _, w in components)
-            p_tai = sum(p * w for _, p, w in components) / max(sum_w, 1e-9)
+            p_raw = sum(p * w for _, p, w in components) / max(sum_w, 1e-9)
             disagreement = math.sqrt(
-                sum(w * ((p - p_tai) ** 2) for _, p, w in components) / max(sum_w, 1e-9)
+                sum(w * ((p - p_raw) ** 2) for _, p, w in components) / max(sum_w, 1e-9)
             )
 
-        # Kiểm tra độ đối kháng giữa THEO_CAU và BE_CAU
+        # Kiểm tra độ đối kháng THẬT giữa THEO_CAU và BE_CAU (tránh cảnh báo giả trên nhiễu nhẹ)
         pool_conflict = (
             p_tc is not None
             and p_bc is not None
-            and ((p_tc >= 0.55 and p_bc <= 0.45) or (p_tc <= 0.45 and p_bc >= 0.55))
+            and (
+                (p_tc >= 0.58 and p_bc <= 0.42)
+                or (p_tc <= 0.42 and p_bc >= 0.58)
+            )
         )
 
-        # Cơ chế Anti-Bịp / Auto-Flip khi AI thua liên tiếp trong game hay bẻ cầu
+        # Cơ chế Anti-Bịp / Auto-Flip có cooldown tránh lật qua lật lại liên tục
+        p_tai = p_raw
         auto_flipped = False
         flip_reason = ""
-        if enable_auto_flip and mode in ("HYBRID_CONTRARIAN", "AUTO_VIP"):
+        if enable_auto_flip and flip_cd == 0 and mode in ("HYBRID_CONTRARIAN", "AUTO_VIP"):
             if mode == "HYBRID_CONTRARIAN" and consec_losses >= 2:
                 auto_flipped = True
                 flip_reason = f"Đảo ngược chống bịp sau {consec_losses} tay thua liên tiếp"
-            elif mode == "AUTO_VIP" and consec_losses >= 3 and break_hazard >= 0.62:
+            elif mode == "AUTO_VIP" and consec_losses >= 3 and break_hazard >= 0.64:
                 auto_flipped = True
                 flip_reason = f"Tự đảo cầu vì thua {consec_losses} tay & hazard {break_hazard*100:.0f}%"
 
         if auto_flipped:
             p_tai = 1.0 - p_tai
-        else:
-            # Nếu vẫn vừa flip ở tay trước và chưa đủ dữ liệu, ghi chú rõ
-            pass
 
-        # Co nhẹ về 0.5 nếu mô hình HDX ML có OOS Brier >= 0.25 để tránh quá tự tin giả
+        # Hiệu chỉnh xác suất (Brier Calibration Shrinkage):
+        # Dùng cả OOS Brier (nếu có ML) lẫn Live Brier thực tế để chặn tự tin ảo 85%-90% trên cầu nhiễu
+        cal_factor = 1.0
         oos_brier = ml_info.get("oos_brier")
-        if oos_brier is not None and float(oos_brier) >= COIN_FLIP_BRIER:
-            p_tai = 0.5 + (p_tai - 0.5) * 0.72
+        eff_brier = None
+        if oos_brier is not None and live_brier is not None and live_brier_n >= 12:
+            eff_brier = max(float(oos_brier), float(recent_brier if recent_brier is not None else live_brier))
+        elif oos_brier is not None:
+            eff_brier = float(oos_brier)
+        elif live_brier is not None and live_brier_n >= 12:
+            eff_brier = float(recent_brier if recent_brier is not None else live_brier)
 
-        p_tai = max(0.05, min(0.95, p_tai))
+        if eff_brier is not None and eff_brier > 0.245:
+            cal_factor = max(0.32, 1.0 - (eff_brier - 0.245) * 9.5)
+
+        # Co nhẹ thêm khi lịch sử còn ngắn (< 30 phiên) để tránh nhảy 85% từ vài mẫu đầu
+        sample_damp = min(1.0, max(0.65, n / 30.0))
+        # Co nhẹ khi các nhóm mâu thuẫn mạnh
+        disagree_damp = max(0.60, 1.0 - max(0.0, disagreement - 0.08) * 2.0)
+
+        total_damp = cal_factor * sample_damp * disagree_damp
+        p_tai = 0.5 + (p_tai - 0.5) * total_damp
+
+        p_tai = max(0.08, min(0.92, p_tai))
         p_xiu = 1.0 - p_tai
         pred = "TAI" if p_tai >= 0.5 else "XIU"
         conf = round(max(p_tai, p_xiu), 4)
+        is_coin_flip_zone = (eff_brier is not None and eff_brier >= COIN_FLIP_BRIER) or (abs(p_tai - 0.5) < 0.03)
 
         # Đánh giá độ tin cậy trung thực
-        warning_disagree = disagreement > ENSEMBLE_DISAGREEMENT_MAX or pool_conflict
-        if conf >= CONFIDENCE_HIGH and not warning_disagree:
+        warning_disagree = pool_conflict or disagreement > max(ENSEMBLE_DISAGREEMENT_MAX, 0.14)
+        if conf >= CONFIDENCE_HIGH and not warning_disagree and not (eff_brier is not None and eff_brier >= COIN_FLIP_BRIER):
             do_tin_cay = "CAO"
+            trang_thai = "OK"
+        elif conf >= CONFIDENCE_MEDIUM and not warning_disagree:
+            do_tin_cay = "TRUNG BÌNH"
             trang_thai = "OK"
         elif conf >= CONFIDENCE_MEDIUM:
             do_tin_cay = "TRUNG BÌNH"
-            trang_thai = "OK" if not warning_disagree else "LOW_CONFIDENCE"
+            trang_thai = "LOW_CONFIDENCE"
         else:
             do_tin_cay = "THẤP"
             trang_thai = "LOW_CONFIDENCE"
-
-        if oos_brier is not None and float(oos_brier) >= COIN_FLIP_BRIER and do_tin_cay == "CAO":
-            do_tin_cay = "TRUNG BÌNH"
 
         # Đếm phiếu tất cả thuật toán
         votes_tai = sum(1 for v, _ in votes.values() if v == "TAI")
@@ -4462,22 +4560,27 @@ class SuperVIPPredictor:
             pool_parts.append(f"{lbl_ml}: {p_ml*100:.1f}% TÀI")
         lich_su_txt = " | ".join(pool_parts) + f". Đã tích lũy {n} phiên."
 
-        live_brier = self._live_brier()
         bat_dinh_txt = (
             f"Độ tin cậy: {do_tin_cay} (Lệch giữa các nhóm: {disagreement*100:.1f}%, "
-            f"Phiếu: {votes_tai} TÀI vs {votes_xiu} XỈU"
+            f"Phiếu: {votes_tai} TÀI vs {votes_xiu} XỈU, Hệ số hiệu chỉnh Brier: {total_damp:.2f}"
             + (f", Brier live: {live_brier:.4f}" if live_brier is not None else "")
             + ")."
         )
+        if eff_brier is not None and eff_brier >= COIN_FLIP_BRIER:
+            bat_dinh_txt += " ℹ Brier ≥ 0.25: dữ liệu hiện tại gần ngẫu nhiên, engine đã tự co xác suất về 50% để tránh tự tin ảo."
         if warning_disagree:
-            bat_dinh_txt += " ⚠ Nhóm Theo Cầu và Bẻ Cầu đang đối nghịch — cân nhắc hạ cược hoặc nghỉ."
+            bat_dinh_txt += " ⚠ Nhóm Theo Cầu và Bẻ Cầu đang đối nghịch mạnh — cân nhắc hạ cược hoặc nghỉ."
 
-        return {
+        result = {
             "prediction": pred,
             "prediction_vi": to_vi_label(pred),
             "confidence": conf,
             "prob_tai": round(p_tai * 100.0, 2),
             "prob_xiu": round(p_xiu * 100.0, 2),
+            "raw_prob_tai": round(p_raw * 100.0, 2),
+            "calibration_factor": round(total_damp, 3),
+            "is_coin_flip_zone": is_coin_flip_zone,
+            "engine_version": "SUPER_VIP_V2",
             "mode": mode,
             "regime": regime,
             "break_hazard": round(break_hazard * 100.0, 1),
@@ -4529,8 +4632,14 @@ class SuperVIPPredictor:
             "all_votes": all_votes_list,
             "history_len": n,
             "live_brier": live_brier,
-            "last_flip_state": last_flip,
+            "last_flip_state": auto_flipped,
         }
+        with self.lock:
+            self._latest_pred_cache[cache_key] = result
+            if len(self._latest_pred_cache) > 64:
+                self._latest_pred_cache.clear()
+                self._latest_pred_cache[cache_key] = result
+        return result
 
     def get_cached_prediction(
         self,
@@ -4545,6 +4654,11 @@ class SuperVIPPredictor:
         res = self.predict(mode=mode, enable_auto_flip=enable_auto_flip)
         with self.lock:
             self.prediction_cache[key] = res
+            if res.get("auto_flipped"):
+                self.auto_flip_active = True
+                self.flip_cooldown = 1
+            else:
+                self.auto_flip_active = False
             if len(self.prediction_cache) > 600:
                 for k in list(self.prediction_cache.keys())[:150]:
                     self.prediction_cache.pop(k, None)
@@ -4595,6 +4709,9 @@ class SuperVIPPredictor:
             prev_hist = list(self.history)
             prev_totals = list(self.totals)
 
+            if self.flip_cooldown > 0:
+                self.flip_cooldown -= 1
+
             # Cập nhật thống kê dự đoán thực tế
             norm_pred = normalize_tx_label(pred)
             if norm_pred in ("TAI", "XIU"):
@@ -4630,6 +4747,7 @@ class SuperVIPPredictor:
             # Online update trọng số tất cả thuật toán trên dữ liệu TRƯỚC phiên này (chống leakage)
             if len(prev_hist) >= 6:
                 self._online_update_locked(prev_hist, prev_totals, lbl)
+            self._latest_pred_cache.clear()
 
         # Đồng bộ SQLite & kích hoạt auto-retrain ML ở background
         if self.hdx_engine is not None:
@@ -4651,56 +4769,62 @@ class SuperVIPPredictor:
         return True
 
     def _online_update_locked(self, prev_hist: list[str], prev_totals: list[Optional[int]], actual: str) -> None:
-        alpha = 0.14  # tốc độ học EWMA thích nghi nhanh khi game đổi cầu
+        alpha = 0.12  # tốc độ học EWMA cân bằng, ít nhiễu hơn
+        y_tai = 1.0 if actual == "TAI" else 0.0
 
-        # 1) Cập nhật 35 Core LC79 gốc
-        c_tai = c_xiu = 0.0
+        # 1) Cập nhật 35 Core LC79 gốc (đối xứng + kéo nhẹ về 1.0, KHÔNG tự trôi lên 5.0 trên nhiễu)
+        c_tai_p = 0.0
+        c_w_sum = 0.0
         for i in range(1, 36):
             key = f"core_{i:02d}"
             v = _vote_core(i, prev_hist)
             if not v:
                 continue
             ok = 1.0 if v == actual else 0.0
-            if ok:
-                self.core_weights[key] = min(self.core_weights[key] + 0.05, 5.0)
-            else:
-                self.core_weights[key] = max(self.core_weights[key] - 0.03, 0.1)
             st = self.core_stats[key]
             st["total"] += 1
             st["wins"] += int(ok)
             st["ewma"] = (1.0 - alpha) * st["ewma"] + alpha * ok
-            if v == "TAI":
-                c_tai += self.core_weights[key]
-            else:
-                c_xiu += self.core_weights[key]
+            w_prev = self.core_weights[key]
+            w_new = 0.97 * w_prev + 0.03 * 1.0 + (0.04 if ok else -0.04)
+            self.core_weights[key] = max(0.15, min(3.0, w_new))
+            c_tai_p += self.core_weights[key] * (0.58 if v == "TAI" else 0.42)
+            c_w_sum += self.core_weights[key]
 
-        # 2) Cập nhật mọi thuật toán LC79 + THEO_CAU + BE_CAU + Online Logistic
+        # 2) Cập nhật mọi thuật toán theo strictly-proper Brier skill (tránh thưởng ảo cho dự đoán quá tự tin sai)
         votes = self._evaluate_all_signals(prev_hist, prev_totals, update_online_lr_actual=None)
         for name, (vote, conf) in votes.items():
             meta = self.algo_meta.get(name)
             if not meta:
                 continue
+            c = max(0.50, min(0.95, float(conf)))
+            p_tai_i = c if vote == "TAI" else (1.0 - c)
+            brier_i = (p_tai_i - y_tai) ** 2
             ok = 1.0 if vote == actual else 0.0
             meta["total"] += 1
             meta["wins"] += int(ok)
             meta["ewma"] = (1.0 - alpha) * meta["ewma"] + alpha * ok
-            # Multiplicative weight update (Hedge nhẹ có chặn sàn/trần)
-            delta = (0.12 if ok else -0.10) * max(0.4, min(1.2, conf))
+            meta["brier_ewma"] = (1.0 - alpha) * float(meta.get("brier_ewma", 0.25)) + alpha * brier_i
+            # Coin flip (0.5 -> Brier 0.25) cho skill = 0.0 => không tự trôi tăng trọng số trên nhiễu
+            skill = 0.25 - brier_i
             bw = meta["base_weight"]
-            meta["weight"] = max(bw * 0.25, min(bw * 2.8, meta["weight"] * math.exp(delta)))
+            decayed = 0.98 * meta["weight"] + 0.02 * bw
+            meta["weight"] = max(bw * 0.20, min(bw * 2.5, decayed * math.exp(0.45 * skill)))
 
-        # 3) Cập nhật Online Logistic bằng nhãn thực
+        # 3) Cập nhật Online Logistic bằng nhãn thực (chỉ update, không tính feature thừa)
         _online_logistic_predict_and_update(
             self.online_lr_state,
             prev_hist + [actual],
             prev_totals + [None],
             actual=actual,
+            update_only=True,
         )
 
-        # 4) Cập nhật Pool Stats
-        p_tc, _, _ = self._pool_prob(votes, "theo_cau")
-        p_bc, _, _ = self._pool_prob(votes, "be_cau")
-        p_core = c_tai / (c_tai + c_xiu) if (c_tai + c_xiu) > 0 else None
+        # 4) Cập nhật Pool Stats (EWMA + Brier EWMA -> trọng số đối xứng quanh 0.25)
+        last_side = prev_hist[-1] if prev_hist else None
+        p_tc, _, _ = self._pool_prob(votes, "theo_cau", last_side=last_side)
+        p_bc, _, _ = self._pool_prob(votes, "be_cau", last_side=last_side)
+        p_core = (0.5 * 6.0 + c_tai_p) / (6.0 + c_w_sum) if c_w_sum > 0 else None
         p_ml = None
         if "online_logistic" in votes:
             vl, cl = votes["online_logistic"]
@@ -4711,17 +4835,20 @@ class SuperVIPPredictor:
                 continue
             ppred = "TAI" if pval >= 0.5 else "XIU"
             ok = 1.0 if ppred == actual else 0.0
+            b_pool = (float(pval) - y_tai) ** 2
             ps = self.pool_stats[pname]
             ps["total"] += 1
             ps["wins"] += int(ok)
-            ps["ewma"] = (1.0 - 0.16) * ps["ewma"] + 0.16 * ok
-            # Trọng số pool tự nghiêng về pool đang ăn cầu
-            ps["weight"] = max(0.30, min(2.8, 1.0 + (ps["ewma"] - 0.5) * 3.6))
+            ps["ewma"] = (1.0 - 0.14) * ps["ewma"] + 0.14 * ok
+            ps["brier_ewma"] = (1.0 - 0.14) * float(ps.get("brier_ewma", 0.25)) + 0.14 * b_pool
+            # Trọng số pool tăng khi Brier < 0.25 và giảm khi Brier > 0.25
+            ps["weight"] = max(0.35, min(2.4, 1.0 + (0.25 - ps["brier_ewma"]) * 12.0))
 
-    def _live_brier(self) -> Optional[float]:
-        if len(self.recent_pred_probs) < 5:
+    def _live_brier(self, window: Optional[int] = None) -> Optional[float]:
+        rows = self.recent_pred_probs[-window:] if window else self.recent_pred_probs
+        if len(rows) < 5:
             return None
-        b = sum((p - y) ** 2 for p, y in self.recent_pred_probs) / len(self.recent_pred_probs)
+        b = sum((p - y) ** 2 for p, y in rows) / len(rows)
         return round(b, 4)
 
     def get_snapshot(self, limit: int = 50) -> dict:
