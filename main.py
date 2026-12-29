@@ -16,6 +16,7 @@ import os
 import threading
 import time
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import requests
@@ -45,9 +46,13 @@ if _missing_algo_attrs:
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_HTML_PATH = BASE_DIR / "index.html"
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+USER_STATE_FILE = DATA_DIR / "user_states.json"
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("LC79_SECRET_KEY", "LC79_SECRET_KEY_CHANGE_ME_IN_PROD_2025_v3")
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 
 # ==========================================================
 # ⚙️ CONFIG
@@ -68,14 +73,72 @@ DISABLE_BG = os.environ.get("LC79_DISABLE_BG", "0") == "1"
 VIP = algo.get_vip_engine()
 
 # ==========================================================
-# 🌐 PER-USER STATE
+# 🌐 PER-USER STATE & PERSISTENT BACKGROUND WORKERS
+#    - Key theo username (lowercase), không theo UUID ngẫu nhiên
+#    - Đóng tab / đổi trình duyệt / login lại KHÔNG làm ngừng auto
+#    - Chỉ khi bấm TẮT auto hoặc ĐĂNG XUẤT mới ngừng
+#    - Mật khẩu/JWT chỉ giữ trong RAM, KHÔNG ghi ra file JSON
 # ==========================================================
 USER_LOCK = threading.RLock()
+PERSIST_LOCK = threading.Lock()
 USER_STATES: dict[str, dict] = {}
 USER_SOCKETS: dict[str, socketio.Client] = {}
+USER_WORKERS: dict[str, dict] = {}
+
+PERSIST_FIELDS = (
+    "username",
+    "nickname",
+    "balance",
+    "prev_balance",
+    "auto_bet",
+    "base_bet",
+    "max_losses",
+    "min_confidence",
+    "strategy_mode",
+    "enable_auto_flip",
+    "skip_on_disagree",
+    "consecutive_losses",
+    "auto_paused",
+    "paper_bets",
+    "paper_wins",
+    "bet_history",
+    "profit_curve",
+    "events",
+    "total_wagered",
+    "total_profit",
+    "total_wins",
+    "total_losses",
+    "best_streak",
+    "worst_streak",
+    "cur_streak",
+)
 
 BG_STATE = {"logged_in": False, "ws_connected": False, "ws_error": None, "nickname": None}
 BG_SOCKET: dict = {"sio": None}
+
+
+def _load_all_saved_users() -> dict[str, dict]:
+    if not USER_STATE_FILE.exists():
+        return {}
+    try:
+        data = json.loads(USER_STATE_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_user_state_to_disk(acc_key: str, st: dict) -> None:
+    """Lưu cấu hình & thống kê (KHÔNG lưu password/token) xuống JSON."""
+    payload = {k: st.get(k) for k in PERSIST_FIELDS if k in st}
+    with PERSIST_LOCK:
+        try:
+            all_data = _load_all_saved_users()
+            all_data[acc_key] = payload
+            tmp = USER_STATE_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(all_data, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(USER_STATE_FILE)
+        except Exception as e:
+            log(f"⚠️ Không lưu được user_states.json: {e}")
 
 
 def log(msg: str) -> None:
@@ -99,6 +162,10 @@ def new_user_state(nickname: str, balance: float, username: str) -> dict:
         "prev_balance": balance,
         "ws_connected": False,
         "ws_error": None,
+        "worker_running": False,
+        "reconnect_count": 0,
+        "started_at": time.time(),
+        "last_heartbeat": time.time(),
         "current_session": None,
         "current_state": None,
         "current_prediction": None,
@@ -192,9 +259,12 @@ def login_and_get_token(username: str, password: str) -> dict:
 
 
 # ==========================================================
-# 🔌 WS per-user
+# 🔌 WS per-user (chạy ngầm 24/7 cho tới khi TẮT / ĐĂNG XUẤT)
 # ==========================================================
-def start_user_ws(uid: str, jwt_token: str) -> None:
+AUTO_BET_ON_LOGIN = os.environ.get("LC79_AUTO_BET_ON_LOGIN", "0") == "1"
+
+
+def _run_user_ws_once(acc_key: str, jwt_token: str, stop_event: threading.Event) -> None:
     sio = socketio.Client(
         reconnection=True,
         reconnection_attempts=999,
@@ -202,36 +272,54 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
         engineio_logger=False,
     )
     with USER_LOCK:
-        USER_SOCKETS[uid] = sio
+        old_sio = USER_SOCKETS.get(acc_key)
+        USER_SOCKETS[acc_key] = sio
+    if old_sio and old_sio is not sio:
+        try:
+            old_sio.disconnect()
+        except Exception:
+            pass
 
     @sio.event(namespace=WS_NAMESPACE)
     def connect():
+        if stop_event.is_set():
+            try:
+                sio.disconnect()
+            except Exception:
+                pass
+            return
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if st:
                 st["ws_connected"] = True
                 st["ws_error"] = None
-        ulog(uid, "🟢 Đã kết nối WebSocket")
-        log(f"🟢 [{uid[:8]}] WS LIVE")
+                st["last_heartbeat"] = time.time()
+        ulog(acc_key, "🟢 Đã kết nối WebSocket (chạy ngầm)")
+        log(f"🟢 [{acc_key}] WS LIVE")
 
     @sio.event(namespace=WS_NAMESPACE)
     def disconnect():
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if st:
                 st["ws_connected"] = False
-        ulog(uid, "🔴 Mất kết nối WS — tự reconnect")
-        log(f"🔴 [{uid[:8]}] WS off")
+                st["last_heartbeat"] = time.time()
+        if not stop_event.is_set():
+            ulog(acc_key, "🔴 Mất kết nối WS — tự reconnect / re-login")
+            log(f"🔴 [{acc_key}] WS off")
 
     @sio.on("new-session", namespace=WS_NAMESPACE)
     def on_new_session(data):
+        if stop_event.is_set():
+            return
         sid = data.get("id", "N/A")
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if not st:
                 return
             mode = st["strategy_mode"]
             auto_flip = st["enable_auto_flip"]
+            st["last_heartbeat"] = time.time()
 
         detail = VIP.get_cached_prediction(sid, mode=mode, enable_auto_flip=auto_flip)
         pred = detail.get("prediction")
@@ -239,7 +327,7 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
         prob_tai = float(detail.get("prob_tai") or 50.0)
 
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if not st:
                 return
             st["current_session"] = sid
@@ -256,19 +344,22 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
             flip_tag = " [ANTI-BỊP FLIP]" if detail.get("auto_flipped") else ""
             rc = detail.get("regime", {}).get("code", "NEUTRAL")
             hz = detail.get("break_hazard", 50.0)
-            ulog(uid, f"🔔 #{sid} · AI({mode}): {pred} ({conf*100:.1f}%) · {rc} · Hazard {hz}%{flip_tag}")
+            ulog(acc_key, f"🔔 #{sid} · AI({mode}): {pred} ({conf*100:.1f}%) · {rc} · Hazard {hz}%{flip_tag}")
         else:
             hn = VIP.get_snapshot(limit=1)["total_history"]
-            ulog(uid, f"🔔 Phiên #{sid} · chờ data ({hn}/{MIN_TRAIN})")
+            ulog(acc_key, f"🔔 Phiên #{sid} · chờ data ({hn}/{MIN_TRAIN})")
 
     @sio.on("tick-update", namespace=WS_NAMESPACE)
     def on_tick(data):
+        if stop_event.is_set():
+            return
         gs = data.get("state")
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if not st:
                 return
             st["current_state"] = gs
+            st["last_heartbeat"] = time.time()
             detail = st.get("current_pred_detail") or {}
             if st.get("skip_on_disagree") and detail.get("warning_disagree"):
                 return
@@ -284,7 +375,7 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
                 return
             amount = int(st["base_bet"])
             if amount > st["balance"] * 0.9:
-                ulog(uid, "⚠️ Số dư không đủ")
+                ulog(acc_key, "⚠️ Số dư không đủ")
                 return
             try:
                 sio.emit(
@@ -295,20 +386,23 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
                 st["has_bet_this_session"] = True
                 st["waiting_for_result"] = True
                 st["current_bet"] = amount
-                ulog(uid, f"🚀 BET {amount:,}đ → {st['current_prediction']} ({st['strategy_mode']})")
+                ulog(acc_key, f"🚀 BET {amount:,}đ → {st['current_prediction']} ({st['strategy_mode']})")
             except Exception as e:
-                ulog(uid, f"⚠️ Bet fail: {e}")
+                ulog(acc_key, f"⚠️ Bet fail: {e}")
 
     @sio.on("bet-result", namespace=WS_NAMESPACE)
     def on_bet_result(data):
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if st and "postBalance" in data:
                 st["prev_balance"] = st["balance"]
                 st["balance"] = data["postBalance"]
+                st["last_heartbeat"] = time.time()
 
     @sio.on("session-result", namespace=WS_NAMESPACE)
     def on_session_result(data):
+        if stop_event.is_set():
+            return
         raw_res = data.get("resultTruyenThong", "N/A")
         result = algo.normalize_tx_label(raw_res)
         dices_raw = data.get("dices", [0, 0, 0])
@@ -319,10 +413,12 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
         sid_out = None
         pred_out = None
         prob_tai_out = None
+        snap_to_save = None
         with USER_LOCK:
-            st = USER_STATES.get(uid)
+            st = USER_STATES.get(acc_key)
             if not st:
                 return
+            st["last_heartbeat"] = time.time()
             sid = st["current_session"]
             pred = st["current_prediction"]
             prob_tai_out = st.get("current_prob_tai")
@@ -337,9 +433,10 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
                     st["paper_wins"] += 1
                     st["auto_paused"] = False
                     st["consecutive_losses"] = 0
-                    ulog(uid, "🟢 AI đúng khi nghỉ → BẬT LẠI auto")
+                    ulog(acc_key, "🟢 AI đúng khi nghỉ → BẬT LẠI auto")
                 else:
-                    ulog(uid, "⏸ vẫn nghỉ (paper miss)")
+                    ulog(acc_key, "⏸ vẫn nghỉ (paper miss)")
+                snap_to_save = dict(st)
             elif was_betting:
                 amount = st["current_bet"]
                 profit = amount * 0.98 if ok else -amount
@@ -355,7 +452,8 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
                     st["cur_streak"] = min(-1, st["cur_streak"] - 1) if st["cur_streak"] < 0 else -1
                     st["worst_streak"] = max(st["worst_streak"], abs(st["cur_streak"]))
                     st["consecutive_losses"] += 1
-                    if st["consecutive_losses"] >= st["max_losses"]:
+                    # max_losses == 0 nghĩa là KHÔNG tạm nghỉ, chạy liên tục tới khi tắt
+                    if st["max_losses"] > 0 and st["consecutive_losses"] >= st["max_losses"]:
                         st["auto_paused"] = True
 
                 st["bet_history"].append(
@@ -379,10 +477,14 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
                 st["waiting_for_result"] = False
 
                 mark = "✅ Thắng" if ok else "❌ Thua"
-                ulog(uid, f"{mark} {result} · lãi {profit:+,.0f}đ")
+                ulog(acc_key, f"{mark} {result} · lãi {profit:+,.0f}đ")
+                snap_to_save = dict(st)
 
             sid_out = sid
             pred_out = pred
+
+        if snap_to_save is not None:
+            _save_user_state_to_disk(acc_key, snap_to_save)
 
         if sid_out is not None:
             VIP.record_result(
@@ -395,27 +497,181 @@ def start_user_ws(uid: str, jwt_token: str) -> None:
                 source="user_ws",
             )
 
-    def _runner():
+    try:
+        sio.connect(
+            WS_URL,
+            socketio_path=WS_PATH,
+            namespaces=[WS_NAMESPACE],
+            transports=["websocket"],
+            auth={"token": jwt_token},
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        sio.wait()
+    except Exception as e:
+        with USER_LOCK:
+            st = USER_STATES.get(acc_key)
+            if st:
+                st["ws_connected"] = False
+                st["ws_error"] = str(e)
+        if not stop_event.is_set():
+            ulog(acc_key, f"⚠️ WS: {e}")
+            log(f"[{acc_key}] WS error: {e}")
+    finally:
+        with USER_LOCK:
+            if USER_SOCKETS.get(acc_key) is sio:
+                USER_SOCKETS.pop(acc_key, None)
+            st = USER_STATES.get(acc_key)
+            if st:
+                st["ws_connected"] = False
         try:
-            sio.connect(
-                WS_URL,
-                socketio_path=WS_PATH,
-                namespaces=[WS_NAMESPACE],
-                transports=["websocket"],
-                auth={"token": jwt_token},
-                headers={"User-Agent": "Mozilla/5.0"},
-            )
-            sio.wait()
-        except Exception as e:
-            with USER_LOCK:
-                st = USER_STATES.get(uid)
-                if st:
-                    st["ws_connected"] = False
-                    st["ws_error"] = str(e)
-            ulog(uid, f"⚠️ WS: {e}")
-            log(f"[{uid[:8]}] WS error: {e}")
+            sio.disconnect()
+        except Exception:
+            pass
 
-    threading.Thread(target=_runner, daemon=True).start()
+
+def user_bg_worker(acc_key: str) -> None:
+    """Vòng lặp chạy ngầm bền bỉ cho 1 tài khoản: rớt WS/hết hạn JWT tự login lại."""
+    with USER_LOCK:
+        wk = USER_WORKERS.get(acc_key)
+        if not wk:
+            return
+        stop_event: threading.Event = wk["stop_event"]
+        first_token = wk.get("token")
+
+    log(f"🚀 [{acc_key}] Worker chạy ngầm bắt đầu (chỉ ngừng khi TẮT / ĐĂNG XUẤT)")
+    use_token = first_token
+    try:
+        while not stop_event.is_set():
+            if not use_token:
+                with USER_LOCK:
+                    wk = USER_WORKERS.get(acc_key)
+                    if not wk:
+                        break
+                    username = wk["username"]
+                    pw_md5 = wk["pw_md5"]
+                res = login_and_get_token(username, pw_md5)
+                if stop_event.is_set():
+                    break
+                if "_error" in res:
+                    with USER_LOCK:
+                        st = USER_STATES.get(acc_key)
+                        if st:
+                            st["ws_error"] = res["_error"]
+                    ulog(acc_key, f"❌ Re-login lỗi: {res['_error']} — thử lại sau {LOGIN_DELAY}s")
+                    stop_event.wait(LOGIN_DELAY)
+                    continue
+                use_token = res["token"]
+                with USER_LOCK:
+                    wk = USER_WORKERS.get(acc_key)
+                    if wk:
+                        wk["token"] = use_token
+                    st = USER_STATES.get(acc_key)
+                    if st:
+                        st["nickname"] = res["nickname"]
+                        st["balance"] = res["money"]
+                        st["ws_error"] = None
+                        st["reconnect_count"] = st.get("reconnect_count", 0) + 1
+                ulog(acc_key, "🔑 Đã tự động đăng nhập lại để tiếp tục chạy ngầm")
+
+            _run_user_ws_once(acc_key, use_token, stop_event)
+            use_token = None  # lần sau lấy JWT mới để tránh dùng token hết hạn
+            if stop_event.is_set():
+                break
+            ulog(acc_key, f"⏳ Kết nối lại ngầm sau {RECONNECT_DELAY}s...")
+            stop_event.wait(RECONNECT_DELAY)
+    finally:
+        with USER_LOCK:
+            st = USER_STATES.get(acc_key)
+            if st:
+                st["worker_running"] = False
+                st["ws_connected"] = False
+            wk = USER_WORKERS.get(acc_key)
+            if wk and wk.get("stop_event") is stop_event:
+                USER_WORKERS.pop(acc_key, None)
+        log(f"🛑 [{acc_key}] Worker chạy ngầm đã ngừng")
+
+
+def ensure_user_worker(
+    acc_key: str,
+    username: str,
+    pw_md5: str,
+    nickname: str,
+    balance: float,
+    jwt_token: str,
+) -> bool:
+    """
+    Khởi động worker chạy ngầm cho tài khoản hoặc gắn lại nếu đang chạy.
+    Trả True nếu đã gắn lại vào phiên chạy ngầm có sẵn (reattach), False nếu tạo mới.
+    """
+    with USER_LOCK:
+        existing_wk = USER_WORKERS.get(acc_key)
+        existing_thread = existing_wk.get("thread") if existing_wk else None
+        if existing_wk and existing_thread and existing_thread.is_alive() and not existing_wk["stop_event"].is_set():
+            existing_wk["pw_md5"] = pw_md5
+            existing_wk["token"] = jwt_token
+            st = USER_STATES.get(acc_key)
+            if st:
+                st["nickname"] = nickname
+                st["balance"] = balance
+                st["worker_running"] = True
+                st["last_heartbeat"] = time.time()
+            ulog(acc_key, "🔗 Đã gắn lại vào phiên chạy ngầm (giữ nguyên Auto Cược & thống kê)")
+            return True
+
+        saved = _load_all_saved_users().get(acc_key)
+        st = new_user_state(nickname, balance, username)
+        if saved and isinstance(saved, dict):
+            for k in PERSIST_FIELDS:
+                if k in saved and saved[k] is not None and k not in ("username", "nickname", "balance"):
+                    st[k] = saved[k]
+        elif AUTO_BET_ON_LOGIN:
+            st["auto_bet"] = True
+        st["worker_running"] = True
+        st["started_at"] = time.time()
+        st["last_heartbeat"] = time.time()
+        USER_STATES[acc_key] = st
+
+        stop_event = threading.Event()
+        t = threading.Thread(target=user_bg_worker, args=(acc_key,), daemon=True, name=f"user-bg-{acc_key}")
+        USER_WORKERS[acc_key] = {
+            "username": username,
+            "pw_md5": pw_md5,
+            "token": jwt_token,
+            "stop_event": stop_event,
+            "thread": t,
+            "started_at": time.time(),
+        }
+        snap = dict(st)
+
+    _save_user_state_to_disk(acc_key, snap)
+    t.start()
+    return False
+
+
+def stop_user_worker(acc_key: str, disable_auto: bool = True) -> None:
+    """Ngừng hẳn worker chạy ngầm & WS của tài khoản (khi người dùng bấm Đăng xuất)."""
+    snap_to_save = None
+    with USER_LOCK:
+        wk = USER_WORKERS.pop(acc_key, None)
+        sio = USER_SOCKETS.pop(acc_key, None)
+        st = USER_STATES.pop(acc_key, None)
+        if wk:
+            wk["stop_event"].set()
+        if st:
+            st["worker_running"] = False
+            st["ws_connected"] = False
+            if disable_auto:
+                st["auto_bet"] = False
+                st["auto_paused"] = False
+                st["consecutive_losses"] = 0
+            snap_to_save = dict(st)
+    if sio:
+        try:
+            sio.disconnect()
+        except Exception:
+            pass
+    if snap_to_save is not None:
+        _save_user_state_to_disk(acc_key, snap_to_save)
 
 
 # ==========================================================
@@ -536,46 +792,73 @@ def api_login():
     if not username or not password:
         return jsonify({"success": False, "message": "Thiếu thông tin"}), 400
 
-    old_uid = session.get("uid")
-    if old_uid:
-        with USER_LOCK:
-            old_sio = USER_SOCKETS.pop(old_uid, None)
-            USER_STATES.pop(old_uid, None)
-        if old_sio:
-            try:
-                old_sio.disconnect()
-            except Exception:
-                pass
-
-    result = login_and_get_token(username, password)
+    pw_md5 = md5_hash(password) if len(password) != 32 else password
+    # Luôn xác thực mật khẩu trước khi tạo mới hoặc gắn lại vào acc đang chạy ngầm
+    result = login_and_get_token(username, pw_md5)
     if "_error" in result:
         return jsonify({"success": False, "message": result["_error"]})
 
-    uid = str(uuid.uuid4())
-    session["uid"] = uid
-    with USER_LOCK:
-        USER_STATES[uid] = new_user_state(result["nickname"], result["money"], username)
+    acc_key = username.lower()
+    # KHÔNG ngắt worker của acc cũ nếu chỉ đổi tài khoản xem trên trình duyệt;
+    # chỉ bấm Đăng xuất (/api/logout) mới ngừng chạy ngầm acc đó.
+    session.permanent = True
+    session["uid"] = acc_key
 
-    start_user_ws(uid, result["token"])
-    log(f"🔑 Login: {result['nickname']} ({uid[:8]})")
-    return jsonify({"success": True, "nickname": result["nickname"], "balance": result["money"]})
+    reattached = ensure_user_worker(
+        acc_key=acc_key,
+        username=username,
+        pw_md5=pw_md5,
+        nickname=result["nickname"],
+        balance=result["money"],
+        jwt_token=result["token"],
+    )
+    if reattached:
+        log(f"🔗 Re-attach: {result['nickname']} ({acc_key}) — vẫn giữ auto chạy ngầm")
+    else:
+        log(f"🔑 Login: {result['nickname']} ({acc_key}) — đã khởi động worker chạy ngầm")
+    return jsonify(
+        {
+            "success": True,
+            "nickname": result["nickname"],
+            "balance": result["money"],
+            "reattached": reattached,
+        }
+    )
 
 
 @app.route("/api/logout", methods=["POST"])
 def api_logout():
     uid = session.get("uid")
     if uid:
-        with USER_LOCK:
-            sio = USER_SOCKETS.pop(uid, None)
-            USER_STATES.pop(uid, None)
-        if sio:
-            try:
-                sio.disconnect()
-            except Exception:
-                pass
+        stop_user_worker(uid, disable_auto=True)
         session.pop("uid", None)
-        log(f"👋 Logout ({uid[:8]})")
+        log(f"👋 Logout & đã ngừng chạy ngầm ({uid})")
     return jsonify({"success": True})
+
+
+@app.route("/api/workers")
+def api_workers():
+    uid = session.get("uid")
+    with USER_LOCK:
+        total_active = sum(
+            1
+            for wk in USER_WORKERS.values()
+            if wk.get("thread") and wk["thread"].is_alive() and not wk["stop_event"].is_set()
+        )
+        me = None
+        if uid and uid in USER_STATES:
+            st = USER_STATES[uid]
+            me = {
+                "nickname": st["nickname"],
+                "worker_running": st.get("worker_running", False),
+                "ws_connected": st["ws_connected"],
+                "auto_bet": st["auto_bet"],
+                "auto_paused": st["auto_paused"],
+                "reconnect_count": st.get("reconnect_count", 0),
+                "started_at": st.get("started_at"),
+                "last_heartbeat": st.get("last_heartbeat"),
+            }
+    return jsonify({"ok": True, "active_bg_accounts": total_active, "account": me})
 
 
 @app.route("/api/state")
@@ -588,6 +871,11 @@ def api_state():
         if not st:
             return jsonify({"logged_in": False})
         st_copy = dict(st)
+        active_bg_accounts = sum(
+            1
+            for wk in USER_WORKERS.values()
+            if wk.get("thread") and wk["thread"].is_alive() and not wk["stop_event"].is_set()
+        )
 
     snap = VIP.get_snapshot(limit=50)
     mode = st_copy["strategy_mode"]
@@ -613,6 +901,11 @@ def api_state():
             "prev_balance": st_copy["prev_balance"],
             "ws_connected": st_copy["ws_connected"],
             "ws_error": st_copy["ws_error"],
+            "worker_running": st_copy.get("worker_running", False),
+            "reconnect_count": st_copy.get("reconnect_count", 0),
+            "active_bg_accounts": active_bg_accounts,
+            "started_at": st_copy.get("started_at"),
+            "last_heartbeat": st_copy.get("last_heartbeat"),
             "bg_connected": BG_STATE["ws_connected"],
             "current_session": st_copy["current_session"],
             "current_state": st_copy["current_state"],
@@ -690,6 +983,7 @@ def api_settings():
     if not uid:
         return jsonify({"success": False}), 401
     data = request.json or {}
+    snap_to_save = None
     with USER_LOCK:
         st = USER_STATES.get(uid)
         if not st:
@@ -697,7 +991,8 @@ def api_settings():
         if "base_bet" in data:
             st["base_bet"] = max(1000, int(data["base_bet"]))
         if "max_losses" in data:
-            st["max_losses"] = max(1, min(20, int(data["max_losses"])))
+            # 0 = không tạm nghỉ, chạy liên tục cho tới khi tắt
+            st["max_losses"] = max(0, min(50, int(data["max_losses"])))
         if "min_confidence" in data:
             mc = float(data["min_confidence"])
             if mc > 1.0:
@@ -712,15 +1007,24 @@ def api_settings():
         if "skip_on_disagree" in data:
             st["skip_on_disagree"] = bool(data["skip_on_disagree"])
         if "auto_bet" in data:
+            prev_auto = st["auto_bet"]
             v = bool(data["auto_bet"])
             st["auto_bet"] = v
             if not v:
                 st["auto_paused"] = False
                 st["consecutive_losses"] = 0
+                if prev_auto:
+                    ulog(uid, "⏹ Đã TẮT auto đặt cược")
+            elif not prev_auto:
+                ulog(uid, "▶️ Đã BẬT auto chạy ngầm (đóng web vẫn đặt, tắt mới ngừng)")
+        pause_txt = "không nghỉ" if st["max_losses"] == 0 else f"nghỉ {st['max_losses']}"
         ulog(
             uid,
-            f"⚙️ Lưu: {st['base_bet']:,}đ · nghỉ {st['max_losses']} · minConf {st['min_confidence']*100:.0f}% · Mode {st['strategy_mode']} · Flip {'ON' if st['enable_auto_flip'] else 'OFF'} · Auto {'ON' if st['auto_bet'] else 'OFF'}",
+            f"⚙️ Lưu: {st['base_bet']:,}đ · {pause_txt} · minConf {st['min_confidence']*100:.0f}% · Mode {st['strategy_mode']} · Flip {'ON' if st['enable_auto_flip'] else 'OFF'} · Auto {'ON' if st['auto_bet'] else 'OFF'}",
         )
+        snap_to_save = dict(st)
+    if snap_to_save is not None:
+        _save_user_state_to_disk(uid, snap_to_save)
     return jsonify({"success": True})
 
 

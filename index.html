@@ -345,6 +345,7 @@
           <span class="level-badge" id="statBadge">ĐANG KHỞI ĐỘNG</span>
           <span class="level-badge dark" id="modeBadge">MODE: AUTO_VIP</span>
           <span class="level-badge dark" id="totalHistBadge">0 phiên</span>
+          <span class="level-badge dark" id="bgWorkerBadge">BG: —</span>
         </div>
       </div>
     </div>
@@ -360,8 +361,8 @@
         </div>
         <div class="setting-item">
           <label>🛑 Nghỉ sau N tay thua</label>
-          <input type="number" id="maxLossesInput" value="3" min="1" max="20">
-          <div class="setting-hint">Tự bật lại khi paper thắng</div>
+          <input type="number" id="maxLossesInput" value="3" min="0" max="50">
+          <div class="setting-hint">0 = không nghỉ (tắt mới ngừng)</div>
         </div>
         <div class="setting-item">
           <label>🎯 Độ tin cậy tối thiểu (%)</label>
@@ -660,7 +661,7 @@ async function refresh(){
     render(s);
     if (!settingsLoaded){
       $('baseBetInput').value = s.base_bet || 10000;
-      $('maxLossesInput').value = s.max_losses || 3;
+      $('maxLossesInput').value = (s.max_losses !== undefined && s.max_losses !== null) ? s.max_losses : 3;
       $('minConfInput').value = Math.round((s.min_confidence || 0.55) * 100);
       $('strategyModeSelect').value = s.strategy_mode || 'AUTO_VIP';
       $('autoFlipCheck').checked = s.enable_auto_flip !== false;
@@ -675,7 +676,8 @@ async function refresh(){
 
 function render(s){
   const dot=$('wsDot'), lbl=$('wsLabel');
-  if (s.ws_connected){ dot.className='status-dot live'; lbl.textContent='Live'; }
+  if (s.ws_connected){ dot.className='status-dot live'; lbl.textContent='Live (BG)'; }
+  else if (s.worker_running){ dot.className='status-dot off'; lbl.textContent='Auto Re-login...'; }
   else if (s.logged_in){ dot.className='status-dot off'; lbl.textContent='Reconnect...'; }
   else { dot.className='status-dot'; lbl.textContent='Khởi động...'; }
 
@@ -691,6 +693,11 @@ function render(s){
   $('modeBadge').textContent = `MODE: ${s.strategy_mode || 'AUTO_VIP'}`;
   $('settingsHintBadge').textContent = s.strategy_mode || 'AUTO_VIP';
   $('totalHistBadge').textContent = `${s.total_history || hist.length} phiên`;
+  const rc = s.reconnect_count || 0;
+  const activeBg = s.active_bg_accounts || 0;
+  $('bgWorkerBadge').textContent = s.worker_running
+    ? `🟢 CHẠY NGẦM (${activeBg} acc · re-login ${rc})`
+    : '⚪ BG OFF';
 
   $('sessId').textContent = s.current_session ? '#'+s.current_session : '#—';
   const tag=$('sessTag');
@@ -799,15 +806,16 @@ function render(s){
     </tr>`).join('') : '<tr><td colspan="7" class="table-empty">Chưa có ván cược nào</td></tr>';
 
   const st=$('autoStatus'), btn=$('btnToggleAuto');
+  const pauseTxt = Number(s.max_losses) === 0 ? 'không nghỉ (chạy xuyên)' : `thua ${s.consecutive_losses}/${s.max_losses}`;
   if (!s.auto_bet){
     btn.textContent='⚡ Bật Auto Cược'; btn.className='btn-auto off'; st.className='auto-status';
-    st.textContent='Auto: TẮT · chọn chế độ cầu rồi bật để bắt đầu';
+    st.textContent='Auto: TẮT · đóng tab vẫn giữ kết nối ngầm, bấm Đăng xuất để ngừng hẳn';
   } else if (s.auto_paused){
     btn.textContent='⏸ Đang nghỉ (chờ thắng)'; btn.className='btn-auto paused'; st.className='auto-status paused';
-    st.textContent=`⏸ TẠM NGHỈ · thua ${s.consecutive_losses} tay · paper ${s.paper_wins}/${s.paper_bets}`;
+    st.textContent=`⏸ TẠM NGHỈ · thua ${s.consecutive_losses} tay · paper ${s.paper_wins}/${s.paper_bets} · tự bật lại khi AI đúng`;
   } else {
     btn.textContent='🛑 Tắt Auto Cược'; btn.className='btn-auto on'; st.className='auto-status active';
-    st.textContent=`✅ ĐANG AUTO [${s.strategy_mode}] · ${fmt(s.base_bet)}đ/ván · minConf ${(s.min_confidence*100).toFixed(0)}% · thua ${s.consecutive_losses}/${s.max_losses}`;
+    st.textContent=`✅ ĐANG AUTO NGẦM [${s.strategy_mode}] · ${fmt(s.base_bet)}đ/ván · minConf ${(s.min_confidence*100).toFixed(0)}% · ${pauseTxt} · đóng tab vẫn đặt`;
   }
 
   const last10 = hist.slice(-10).reverse();
@@ -848,14 +856,20 @@ $('loginForm').addEventListener('submit', async (e) => {
     const md5 = CryptoJS.MD5(password).toString();
     const r = await fetch(API.login, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username,password:md5}) });
     const d = await r.json();
-    if (d.success){ $('password').value=''; settingsLoaded=false; await refresh(); }
-    else { $('alertText').textContent=d.message||'Đăng nhập thất bại'; $('alertBox').classList.add('show'); }
+    if (d.success){
+      $('password').value='';
+      settingsLoaded=false;
+      await refresh();
+    } else {
+      $('alertText').textContent=d.message||'Đăng nhập thất bại';
+      $('alertBox').classList.add('show');
+    }
   } catch(err){ $('alertText').textContent='Lỗi kết nối server'; $('alertBox').classList.add('show'); }
   finally { btn.classList.remove('loading'); btn.disabled=false; }
 });
 
 $('btnLogout').addEventListener('click', async () => {
-  if (!confirm('Đăng xuất và ngắt kết nối WebSocket?')) return;
+  if (!confirm('Đăng xuất sẽ NGỪNG chạy ngầm & tắt Auto Cược của tài khoản này. Bạn muốn tiếp tục?')) return;
   try { await fetch(API.logout, {method:'POST', credentials:'same-origin'}); } catch(e){}
   settingsLoaded=false; lastBalance=null; isDashboardActive=false;
   if (profitChart){ profitChart.destroy(); profitChart=null; }
@@ -864,10 +878,12 @@ $('btnLogout').addEventListener('click', async () => {
 });
 
 function collectSettingsPayload(){
+  const mlRaw = parseInt($('maxLossesInput').value, 10);
+  const mcRaw = parseInt($('minConfInput').value, 10);
   return {
-    base_bet: parseInt($('baseBetInput').value)||10000,
-    max_losses: parseInt($('maxLossesInput').value)||3,
-    min_confidence: parseInt($('minConfInput').value)||55,
+    base_bet: parseInt($('baseBetInput').value, 10) || 10000,
+    max_losses: Number.isNaN(mlRaw) ? 3 : Math.max(0, Math.min(50, mlRaw)),
+    min_confidence: Number.isNaN(mcRaw) ? 55 : Math.max(50, Math.min(95, mcRaw)),
     strategy_mode: $('strategyModeSelect').value || 'AUTO_VIP',
     enable_auto_flip: $('autoFlipCheck').checked,
     skip_on_disagree: $('skipDisagreeCheck').checked,
