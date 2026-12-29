@@ -217,7 +217,7 @@ def save_json(path: str, data) -> None:
 """,
 }
 
-app = FastAPI(title="HuyDaiXuCoderPython VIP API", version="4.0.0")
+app = FastAPI(title="HuyDaiXuCoderPython VIP ULTRA API", version="6.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -994,7 +994,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     HuyDaiXuCoderPython
                 </span>
                 <span class="hidden sm:inline-block text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                    VIP v4.0
+                    VIP v6.0 ULTRA
                 </span>
             </div>
         </div>
@@ -1263,6 +1263,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                         <span class="text-[10px] font-mono text-slate-400 ml-1">python-shell</span>
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
+                        <button onclick="promptPipInstall()" class="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-[9.5px] font-mono">+ pip</button>
                         <button onclick="runTerminalCmd('check')" class="px-1.5 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 text-[9.5px] font-mono">check</button>
                         <button onclick="copyTerminalLogs()" class="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300 text-[9.5px]">Copy</button>
                         <button onclick="clearTerminal()" class="px-1.5 py-0.5 rounded bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-[9.5px]">Xóa</button>
@@ -1273,7 +1274,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     <div class="flex items-center gap-1.5 font-mono text-[11.5px]">
                         <span class="text-emerald-400 shrink-0">py$</span>
                         <input id="terminal-input" type="text" autocomplete="off" spellcheck="false"
-                            placeholder="help, ls, check, python main.py, grep def, cat main.py..."
+                            placeholder="pip install flask requests, python main.py, check, ls, help..."
                             class="flex-1 bg-transparent text-cyan-200 placeholder-slate-600 outline-none">
                     </div>
                 </div>
@@ -1305,7 +1306,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
                     </select>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
-                    <button onclick="clearAIChat()" title="Xóa lịch sử chat" class="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-400">
+                    <button onclick="startNewChatSession()" title="Tạo cuộc trò chuyện mới (lưu cuộc cũ vào localStorage)" class="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-200 text-[10px] font-semibold">
+                        + Mới
+                    </button>
+                    <button onclick="openChatHistoryModal()" title="Xem lịch sử chat đã lưu (localStorage)" class="px-1.5 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/30 text-purple-200 text-[10px] font-semibold flex items-center gap-1">
+                        <span>Lịch sử</span>
+                        <span id="chat-history-count" class="text-[9px] px-1 rounded bg-purple-500/30 text-purple-100">0</span>
+                    </button>
+                    <button onclick="clearAIChat()" title="Xóa cuộc trò chuyện hiện tại" class="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-400">
                         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
                     </button>
                 </div>
@@ -1321,10 +1329,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
                         💬 Chỉ hỏi đáp
                     </button>
                 </div>
-                <label class="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer select-none" title="Bật để xem trước Diff rồi bấm Chấp nhận trước khi ghi file">
-                    <input id="review-mode-toggle" type="checkbox" class="accent-purple-500 w-3 h-3 rounded">
-                    <span>Review</span>
-                </label>
+                <div class="flex items-center gap-2">
+                    <label class="flex items-center gap-1 text-[10px] text-amber-300 font-semibold cursor-pointer select-none" title="Chế độ Siêu Mạnh: max_tokens 16384, ngữ cảnh mở rộng 1M (Opus/JB)">
+                        <input id="power-mode-toggle" type="checkbox" checked class="accent-amber-400 w-3 h-3 rounded">
+                        <span>⚡ Max</span>
+                    </label>
+                    <label class="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer select-none" title="Bật để xem trước Diff rồi bấm Chấp nhận trước khi ghi file">
+                        <input id="review-mode-toggle" type="checkbox" class="accent-purple-500 w-3 h-3 rounded">
+                        <span>Review</span>
+                    </label>
+                </div>
             </div>
 
             <!-- Quick Prompts -->
@@ -1469,6 +1483,33 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
     </div>
 
+    <!-- Chat History Modal (localStorage) -->
+    <div id="chat-history-modal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden items-center justify-center p-3">
+        <div class="glass-panel border border-purple-400/35 rounded-xl w-full max-w-md max-h-[82vh] flex flex-col overflow-hidden neon-purple">
+            <div class="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between bg-white/[0.03] shrink-0">
+                <div class="flex items-center gap-2">
+                    <span class="text-sm">🕘</span>
+                    <div>
+                        <h3 class="text-xs font-bold text-white">Lịch sử chat (localStorage)</h3>
+                        <p class="text-[10px] text-slate-400">Tự động lưu trên trình duyệt • Mở lại giữ nguyên hội thoại</p>
+                    </div>
+                </div>
+                <button onclick="closeModal('chat-history-modal')" class="text-slate-400 hover:text-white text-base px-1">×</button>
+            </div>
+            <div class="px-3 py-2 border-b border-white/5 flex items-center justify-between gap-2 bg-black/20 shrink-0">
+                <button onclick="startNewChatSession(); closeModal('chat-history-modal');" class="px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-cyan-200 text-[10.5px] font-semibold">
+                    + Cuộc chat mới
+                </button>
+                <div class="flex items-center gap-1.5">
+                    <button onclick="exportAllChatSessions('md')" class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px]">Xuất .MD</button>
+                    <button onclick="exportAllChatSessions('json')" class="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[10px]">Xuất .JSON</button>
+                    <button onclick="deleteAllChatSessions()" class="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[10px]">Xóa hết</button>
+                </div>
+            </div>
+            <div id="chat-history-list" class="flex-1 overflow-y-auto p-2.5 space-y-2 text-xs"></div>
+        </div>
+    </div>
+
     <!-- Toast Container -->
     <div id="toast-box" class="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 pointer-events-none"></div>
 
@@ -1508,6 +1549,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         const LS_KEY = "huydaixu_meoai_key";
         const LS_BASE = "huydaixu_meoai_base";
+        const LS_SESSIONS = "huydaixu_chat_sessions_v1";
+        const LS_ACTIVE_SESSION = "huydaixu_active_session_v1";
+        const LS_PREFS = "huydaixu_prefs_v1";
+        const MAX_SAVED_SESSIONS = 30;
+        const MAX_MSGS_PER_SESSION = 120;
+        let currentSessionId = "";
+        let savedSessions = [];
 
         marked.setOptions({
             highlight(code, lang) {
@@ -1589,10 +1637,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
             initTerminalInput();
             initAIInput();
             renderTerminal();
-            initAIWelcome();
+            loadUserPrefs();
+            initChatHistoryStorage();
             if (window.innerWidth < 768) setMobileView("col-right");
 
             await Promise.all([loadConfig(), loadModels(), refreshFiles(true)]);
+            applySavedModelPref();
             if (activeFile) {
                 openPreviewForActive(false);
             }
@@ -2375,6 +2425,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
             });
         }
 
+        function promptPipInstall() {
+            const raw = prompt("Nhập tên thư viện Python muốn cài (cách nhau dấu cách):", "flask requests");
+            if (!raw || !raw.trim()) return;
+            runTerminalCmd(`pip install ${raw.trim()}`);
+        }
+
         async function runTerminalCmd(cmd) {
             if (cmd === "clear") { clearTerminal(); return; }
             switchMidTab("terminal");
@@ -2470,8 +2526,9 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
             );
         }
 
-        function setAIMode(mode) {
+        function setAIMode(mode, persist = true) {
             aiMode = mode;
+            if (persist) saveUserPrefs();
             document.getElementById("mode-patch-btn").className = mode === "patch"
                 ? "px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
                 : "px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/5 text-slate-400 border border-white/10 hover:text-white";
@@ -2679,7 +2736,8 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
                 displayUser = `${tags}\n${finalText}`;
             }
             appendUserOrAssistantBubble("user", displayUser);
-            chatMessages.push({ role: "user", content: finalText });
+            chatMessages.push({ role: "user", content: finalText, display: displayUser, ts: Date.now() });
+            saveCurrentSession();
 
             // Prepare assistant live container
             const box = document.getElementById("ai-messages");
@@ -2724,6 +2782,7 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
                         active_file: activeFile,
                         mode: aiMode,
                         review_mode: document.getElementById("review-mode-toggle").checked,
+                        power_mode: document.getElementById("power-mode-toggle").checked,
                         attachment_ids: attIds,
                         terminal_logs: terminalLogs.slice(-25).map(l => l.text).join("\n"),
                     }),
@@ -2821,6 +2880,13 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
                             info.className = "px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-200";
                             info.textContent = `✨ Đã tạo file mới: ${ev.path} (${ev.lines} dòng)`;
                             stepsBox.appendChild(info);
+                        } else if (ev.type === "pip_installed") {
+                            await refreshFiles(false);
+                            const info = document.createElement("div");
+                            info.className = `px-2 py-1 rounded-lg border text-[10px] font-mono ${ev.ok ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200" : "bg-rose-500/10 border-rose-500/30 text-rose-200"}`;
+                            info.textContent = `${ev.ok ? "📦 Đã cài" : "⚠ Lỗi cài"}: ${(ev.packages || []).join(", ")}`;
+                            stepsBox.appendChild(info);
+                            logTerm(ev.ok ? "ok" : "err", `[AI PIP] ${(ev.packages || []).join(", ")}`);
                         } else if (ev.type === "python_ran") {
                             const info = document.createElement("div");
                             info.className = `px-2 py-1 rounded-lg border text-[10px] font-mono ${ev.ok ? "bg-cyan-500/10 border-cyan-400/25 text-cyan-200" : "bg-rose-500/10 border-rose-500/25 text-rose-200"}`;
@@ -2847,7 +2913,10 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
                         box.scrollTop = box.scrollHeight;
                     }
                 }
-                if (accumulatedText) chatMessages.push({ role: "assistant", content: accumulatedText });
+                if (accumulatedText) {
+                    chatMessages.push({ role: "assistant", content: accumulatedText, ts: Date.now() });
+                    saveCurrentSession();
+                }
             } catch (err) {
                 if (err.name === "AbortError") {
                     textBox.innerHTML += `<div class="text-[10.5px] text-amber-300 mt-1">⏹ Đã dừng bởi người dùng.</div>`;
@@ -2875,6 +2944,7 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
             if (name === "read_attachment") return `read_attachment("${args.path || args.attachment_id || ""}")`;
             if (name === "search_in_files") return `search("${args.query || ""}")`;
             if (name === "check_python_syntax") return `check_syntax("${args.path || ""}")`;
+            if (name === "pip_install") return `pip_install(${JSON.stringify(args.packages || [])})`;
             if (name === "run_python") return `run_python("${args.path || ""}")`;
             return name;
         }
@@ -2964,10 +3034,272 @@ Hãy thử nhắn: *"Mở main.py và thêm dòng trạng thái CPU/RAM giả l�
             });
         }
 
-        function clearAIChat() {
-            chatMessages = [];
+        // ============================================================
+        // LOCALSTORAGE CHAT HISTORY & PREFERENCES MANAGER (v6.0 ULTRA)
+        // ============================================================
+        function loadUserPrefs() {
+            try {
+                const raw = localStorage.getItem(LS_PREFS);
+                if (!raw) return;
+                const p = JSON.parse(raw);
+                if (p.aiMode === "ask" || p.aiMode === "patch") setAIMode(p.aiMode, false);
+                if (typeof p.powerMode === "boolean") {
+                    const el = document.getElementById("power-mode-toggle");
+                    if (el) el.checked = p.powerMode;
+                }
+                if (typeof p.reviewMode === "boolean") {
+                    const el = document.getElementById("review-mode-toggle");
+                    if (el) el.checked = p.reviewMode;
+                }
+            } catch (e) {}
+            ["power-mode-toggle", "review-mode-toggle", "ai-model-select"].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && !el.dataset.prefBound) {
+                    el.dataset.prefBound = "1";
+                    el.addEventListener("change", saveUserPrefs);
+                }
+            });
+        }
+
+        function saveUserPrefs() {
+            try {
+                const prefs = {
+                    aiMode,
+                    powerMode: document.getElementById("power-mode-toggle")?.checked ?? true,
+                    reviewMode: document.getElementById("review-mode-toggle")?.checked ?? false,
+                    model: document.getElementById("ai-model-select")?.value || "",
+                };
+                localStorage.setItem(LS_PREFS, JSON.stringify(prefs));
+            } catch (e) {}
+        }
+
+        function applySavedModelPref() {
+            try {
+                const p = JSON.parse(localStorage.getItem(LS_PREFS) || "{}");
+                const sel = document.getElementById("ai-model-select");
+                if (p.model && sel && [...sel.options].some(o => o.value === p.model)) {
+                    sel.value = p.model;
+                }
+            } catch (e) {}
+        }
+
+        function readSessionsFromStorage() {
+            try {
+                const raw = localStorage.getItem(LS_SESSIONS);
+                const arr = raw ? JSON.parse(raw) : [];
+                return Array.isArray(arr) ? arr : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function writeSessionsToStorage() {
+            let list = savedSessions.slice(0, MAX_SAVED_SESSIONS);
+            while (list.length >= 0) {
+                try {
+                    localStorage.setItem(LS_SESSIONS, JSON.stringify(list));
+                    savedSessions = list;
+                    break;
+                } catch (e) {
+                    if (list.length <= 1) break;
+                    list = list.slice(0, list.length - 1);
+                }
+            }
+            try {
+                localStorage.setItem(LS_ACTIVE_SESSION, currentSessionId || "");
+            } catch (e) {}
+            updateHistoryBadge();
+        }
+
+        function updateHistoryBadge() {
+            const el = document.getElementById("chat-history-count");
+            if (el) el.textContent = String(savedSessions.length);
+        }
+
+        function genSessionId() {
+            return "s_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+        }
+
+        function makeSessionTitle(msgs) {
+            const firstUser = (msgs || []).find(m => m.role === "user");
+            if (!firstUser) return "Cuộc trò chuyện mới";
+            const clean = String(firstUser.content || "").replace(/\s+/g, " ").trim();
+            return clean.length > 44 ? clean.slice(0, 44) + "…" : (clean || "Cuộc trò chuyện mới");
+        }
+
+        function initChatHistoryStorage() {
+            savedSessions = readSessionsFromStorage();
+            const activeId = localStorage.getItem(LS_ACTIVE_SESSION) || "";
+            const found = savedSessions.find(s => s.id === activeId) || savedSessions[0];
+            if (found && Array.isArray(found.messages) && found.messages.length > 0) {
+                currentSessionId = found.id;
+                chatMessages = found.messages.slice(-MAX_MSGS_PER_SESSION);
+                renderCurrentSessionMessages();
+            } else {
+                currentSessionId = genSessionId();
+                chatMessages = [];
+                initAIWelcome();
+            }
+            updateHistoryBadge();
+        }
+
+        function renderCurrentSessionMessages() {
             initAIWelcome();
-            showToast("Đã xóa hội thoại AI", "info");
+            chatMessages.forEach(m => {
+                if (m.role === "user" || m.role === "assistant") {
+                    appendUserOrAssistantBubble(m.role, m.display || m.content || "");
+                }
+            });
+        }
+
+        function saveCurrentSession() {
+            if (!currentSessionId) currentSessionId = genSessionId();
+            if (!chatMessages || chatMessages.length === 0) return;
+            const trimmed = chatMessages.slice(-MAX_MSGS_PER_SESSION);
+            const existingIdx = savedSessions.findIndex(s => s.id === currentSessionId);
+            const existing = existingIdx >= 0 ? savedSessions[existingIdx] : null;
+            const sessionObj = {
+                id: currentSessionId,
+                title: (existing && existing.customTitle) ? existing.title : makeSessionTitle(trimmed),
+                customTitle: Boolean(existing && existing.customTitle),
+                updatedAt: Date.now(),
+                messages: trimmed,
+            };
+            if (existingIdx >= 0) savedSessions.splice(existingIdx, 1);
+            savedSessions.unshift(sessionObj);
+            writeSessionsToStorage();
+        }
+
+        function startNewChatSession() {
+            if (chatMessages.length > 0) saveCurrentSession();
+            currentSessionId = genSessionId();
+            chatMessages = [];
+            try { localStorage.setItem(LS_ACTIVE_SESSION, currentSessionId); } catch (e) {}
+            initAIWelcome();
+            showToast("Đã tạo cuộc trò chuyện mới (cuộc cũ đã lưu)", "success");
+        }
+
+        function loadChatSession(id) {
+            const s = savedSessions.find(x => x.id === id);
+            if (!s) return;
+            currentSessionId = s.id;
+            chatMessages = Array.isArray(s.messages) ? s.messages.slice(-MAX_MSGS_PER_SESSION) : [];
+            try { localStorage.setItem(LS_ACTIVE_SESSION, currentSessionId); } catch (e) {}
+            renderCurrentSessionMessages();
+            closeModal("chat-history-modal");
+            showToast(`Đã mở lại: ${s.title}`, "info");
+        }
+
+        function renameChatSession(id) {
+            const s = savedSessions.find(x => x.id === id);
+            if (!s) return;
+            const next = prompt("Đặt tên cuộc trò chuyện:", s.title);
+            if (!next || !next.trim()) return;
+            s.title = next.trim().slice(0, 80);
+            s.customTitle = true;
+            writeSessionsToStorage();
+            renderChatHistoryList();
+        }
+
+        function deleteChatSession(id) {
+            savedSessions = savedSessions.filter(x => x.id !== id);
+            if (currentSessionId === id) {
+                currentSessionId = genSessionId();
+                chatMessages = [];
+                initAIWelcome();
+            }
+            writeSessionsToStorage();
+            renderChatHistoryList();
+            showToast("Đã xóa 1 cuộc trò chuyện", "info");
+        }
+
+        function deleteAllChatSessions() {
+            if (!confirm("Xóa toàn bộ lịch sử chat đã lưu trên trình duyệt?")) return;
+            savedSessions = [];
+            currentSessionId = genSessionId();
+            chatMessages = [];
+            writeSessionsToStorage();
+            initAIWelcome();
+            renderChatHistoryList();
+            showToast("Đã xóa toàn bộ lịch sử chat", "info");
+        }
+
+        function openChatHistoryModal() {
+            savedSessions = readSessionsFromStorage();
+            renderChatHistoryList();
+            const m = document.getElementById("chat-history-modal");
+            m.classList.remove("hidden");
+            m.classList.add("flex");
+        }
+
+        function renderChatHistoryList() {
+            const box = document.getElementById("chat-history-list");
+            if (!box) return;
+            if (savedSessions.length === 0) {
+                box.innerHTML = `<div class="p-6 text-center text-slate-500 text-xs">Chưa có cuộc trò chuyện nào được lưu.</div>`;
+                return;
+            }
+            box.innerHTML = "";
+            savedSessions.forEach(s => {
+                const isAct = s.id === currentSessionId;
+                const d = s.updatedAt ? new Date(s.updatedAt).toLocaleString("vi-VN") : "";
+                const card = document.createElement("div");
+                card.className = `rounded-xl p-2.5 border transition-all ${
+                    isAct ? "bg-purple-500/15 border-purple-400/50" : "bg-white/[0.03] border-white/10 hover:border-cyan-400/35"
+                }`;
+                card.innerHTML = `
+                    <div class="flex items-start justify-between gap-2">
+                        <button onclick="loadChatSession('${escapeAttr(s.id)}')" class="text-left min-w-0 flex-1">
+                            <div class="font-semibold text-slate-100 truncate text-[11.5px]">${escapeHtml(s.title)} ${isAct ? '<span class="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-300 ml-1">Đang mở</span>' : ''}</div>
+                            <div class="text-[9.5px] font-mono text-slate-400 mt-0.5">${(s.messages || []).length} tin nhắn • ${escapeHtml(d)}</div>
+                        </button>
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button onclick="renameChatSession('${escapeAttr(s.id)}')" title="Đổi tên" class="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-cyan-300">✎</button>
+                            <button onclick="deleteChatSession('${escapeAttr(s.id)}')" title="Xóa" class="p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300">✕</button>
+                        </div>
+                    </div>
+                `;
+                box.appendChild(card);
+            });
+        }
+
+        function exportAllChatSessions(fmt = "md") {
+            if (savedSessions.length === 0) {
+                showToast("Chưa có lịch sử để xuất", "warn");
+                return;
+            }
+            let content = "";
+            let filename = "";
+            if (fmt === "json") {
+                content = JSON.stringify(savedSessions, null, 2);
+                filename = "huydaixu_chat_history.json";
+            } else {
+                content = savedSessions.map(s => {
+                    const header = `# ${s.title}\n(${new Date(s.updatedAt || Date.now()).toLocaleString("vi-VN")})\n`;
+                    const body = (s.messages || []).map(m => `\n**${m.role === "user" ? "Bạn" : "HuyDaiXu AI"}:**\n${m.content}\n`).join("\n");
+                    return header + body;
+                }).join("\n\n---\n\n");
+                filename = "huydaixu_chat_history.md";
+            }
+            const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(a.href);
+            showToast(`Đã xuất ${filename}`, "success");
+        }
+
+        function clearAIChat() {
+            if (chatMessages.length === 0) return;
+            if (!confirm("Xóa nội dung cuộc trò chuyện hiện tại?")) return;
+            chatMessages = [];
+            savedSessions = savedSessions.filter(s => s.id !== currentSessionId);
+            writeSessionsToStorage();
+            initAIWelcome();
+            showToast("Đã xóa hội thoại hiện tại", "info");
         }
 
         // ============================================================
@@ -3860,6 +4192,119 @@ if hasattr(mod, "app"):
     return {"kind": "text", "path": norm, "content": content, "ok": True}
 
 
+SAFE_PIP_PKG_RE = re.compile(r"^[A-Za-z0-9._\-\[\]=<>!~,@/]+$")
+
+
+def append_packages_to_requirements(packages: List[str]) -> List[str]:
+    """Append newly installed packages to workspace requirements.txt (avoiding duplicates)."""
+    ensure_workspace()
+    req_file = WORKSPACE_DIR / "requirements.txt"
+    existing_text = req_file.read_text(encoding="utf-8", errors="replace") if req_file.exists() else ""
+    existing_bases = set()
+    for line in existing_text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        base = re.split(r"[=<>!~\[@\s]", s, maxsplit=1)[0].lower().replace("_", "-")
+        if base:
+            existing_bases.add(base)
+    added: List[str] = []
+    for pkg in packages:
+        if pkg.startswith("-"):
+            continue
+        base = re.split(r"[=<>!~\[@\s]", pkg, maxsplit=1)[0].lower().replace("_", "-")
+        if base and base not in existing_bases:
+            existing_bases.add(base)
+            added.append(pkg)
+    if added:
+        prefix = "" if (not existing_text or existing_text.endswith("\n")) else "\n"
+        req_file.write_text(existing_text + prefix + "\n".join(added) + "\n", encoding="utf-8")
+    return added
+
+
+def run_pip_command(
+    pip_args: List[str],
+    save_packages: Optional[List[str]] = None,
+    from_requirements: bool = False,
+    timeout: int = 90,
+) -> Dict[str, Any]:
+    ensure_workspace()
+    cleaned_args: List[str] = []
+    if from_requirements and len(pip_args) == 3 and pip_args[1] == "-r":
+        norm, target = safe_resolve(pip_args[2])
+        if not target.exists():
+            return {"ok": False, "lines": [{"type": "err", "text": f"Không tìm thấy {norm}"}], "stdout": "", "stderr": f"Không tìm thấy {norm}", "returncode": 1}
+        cleaned_args = ["install", "--no-input", "--disable-pip-version-check", "-r", str(target)]
+    else:
+        for a in pip_args:
+            if a in ("--upgrade", "-U", "--no-cache-dir", "-y", "--yes", "install", "uninstall", "list", "freeze", "show", "--version", "-v"):
+                cleaned_args.append(a)
+            elif SAFE_PIP_PKG_RE.match(a):
+                cleaned_args.append(a)
+            else:
+                return {"ok": False, "lines": [{"type": "err", "text": f"Tên gói không hợp lệ: {a}"}], "stdout": "", "stderr": f"Tên gói không hợp lệ: {a}", "returncode": 1}
+        if cleaned_args and cleaned_args[0] == "install":
+            cleaned_args.insert(1, "--disable-pip-version-check")
+            cleaned_args.insert(1, "--no-input")
+
+    try:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip"] + cleaned_args,
+            cwd=str(WORKSPACE_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+        )
+        lines: List[Dict[str, str]] = []
+        out_lines = (proc.stdout or "").splitlines()
+        err_lines = (proc.stderr or "").splitlines()
+        for l in out_lines[-80:]:
+            lines.append({"type": "ok" if proc.returncode == 0 else "sys", "text": l})
+        for l in err_lines[-40:]:
+            lines.append({"type": "err" if proc.returncode != 0 else "warn", "text": l})
+        added_reqs: List[str] = []
+        if proc.returncode == 0 and save_packages:
+            added_reqs = append_packages_to_requirements(save_packages)
+            if added_reqs:
+                lines.append({"type": "ok", "text": f"✓ Đã tự ghi vào requirements.txt: {', '.join(added_reqs)}"})
+        if not lines:
+            lines.append({"type": "ok" if proc.returncode == 0 else "err", "text": f"pip exit={proc.returncode}"})
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout[-4000:],
+            "stderr": proc.stderr[-4000:],
+            "added_to_requirements": added_reqs,
+            "lines": lines,
+        }
+    except subprocess.TimeoutExpired:
+        msg = f"Timeout: pip chạy quá {timeout} giây."
+        return {"ok": False, "returncode": 124, "stdout": "", "stderr": msg, "added_to_requirements": [], "lines": [{"type": "err", "text": msg}]}
+    except Exception as exc:
+        return {"ok": False, "returncode": 1, "stdout": "", "stderr": str(exc), "added_to_requirements": [], "lines": [{"type": "err", "text": str(exc)}]}
+
+
+class PipInstallReq(BaseModel):
+    packages: List[str]
+    upgrade: bool = False
+
+
+@app.post("/api/pip/install")
+async def api_pip_install(req: PipInstallReq):
+    pkgs = [p.strip() for p in req.packages if p.strip()]
+    if not pkgs:
+        raise HTTPException(status_code=400, detail="Chưa nhập tên thư viện cần cài.")
+    args = ["install"] + (["--upgrade"] if req.upgrade else []) + pkgs
+    res = run_pip_command(args, save_packages=pkgs, timeout=90)
+    return {**res, "files": list_workspace_files()}
+
+
 class TerminalReq(BaseModel):
     command: str
 
@@ -3886,7 +4331,9 @@ async def api_terminal(req: TerminalReq):
                 {"type": "ok", "text": "  grep <từ_khóa>           - Tìm chuỗi trong các file Python"},
                 {"type": "ok", "text": "  touch <file.py>          - Tạo file mới"},
                 {"type": "ok", "text": "  rm <file>                - Xóa file"},
-                {"type": "ok", "text": "  pip list                 - Xem thư viện Python đã cài"},
+                {"type": "ok", "text": "  pip install <pkg>        - Cài thư viện Python & tự thêm vào requirements.txt"},
+                {"type": "ok", "text": "  pip uninstall <pkg>      - Gỡ thư viện Python"},
+                {"type": "ok", "text": "  pip list / freeze        - Xem thư viện Python đã cài"},
                 {"type": "ok", "text": "  status / whoami / clear  - Trạng thái hệ thống"},
             ]
         }
@@ -4034,20 +4481,30 @@ async def api_terminal(req: TerminalReq):
         else:
             return {"lines": [{"type": "sys", "text": f"Python {sys.version}"}]}
 
-    if cmd == "pip" and len(parts) >= 2 and parts[1] in ("list", "--version", "show"):
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-m", "pip"] + parts[1:4],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-            )
-            out = (proc.stdout or proc.stderr).splitlines()[:60]
-            return {"lines": [{"type": "sys", "text": l} for l in out]}
-        except Exception as exc:
-            return {"lines": [{"type": "err", "text": str(exc)}]}
+    if cmd in ("pip", "pip3") or (cmd in ("python", "python3") and len(parts) >= 3 and parts[1] == "-m" and parts[2] == "pip"):
+        pip_args = parts[3:] if (cmd in ("python", "python3") and len(parts) >= 3 and parts[2] == "pip") else parts[1:]
+        if not pip_args:
+            return {"lines": [{"type": "sys", "text": "Dùng: pip install <tên_thư_viện>, pip install -r requirements.txt, pip uninstall <pkg>, pip list, pip show <pkg>, pip freeze"}]}
+        sub = pip_args[0].lower()
+        if sub == "install":
+            rest = pip_args[1:]
+            if not rest:
+                return {"lines": [{"type": "warn", "text": "Ví dụ: pip install flask requests hoặc pip install -r requirements.txt"}]}
+            if len(rest) >= 2 and rest[0] == "-r":
+                res = run_pip_command(["install", "-r", rest[1]], from_requirements=True)
+            else:
+                res = run_pip_command(["install"] + rest, save_packages=rest)
+            return {"lines": res["lines"], "refresh_files": True}
+        if sub == "uninstall":
+            pkgs = [p for p in pip_args[1:] if p not in ("-y", "--yes")]
+            if not pkgs:
+                return {"lines": [{"type": "warn", "text": "Ví dụ: pip uninstall flask"}]}
+            res = run_pip_command(["uninstall", "-y"] + pkgs)
+            return {"lines": res["lines"], "refresh_files": True}
+        if sub in ("list", "freeze", "--version", "-v", "show"):
+            res = run_pip_command(pip_args[:4], timeout=15)
+            return {"lines": res["lines"]}
+        return {"lines": [{"type": "err", "text": f"Lệnh pip '{sub}' không hỗ trợ. Dùng: install, uninstall, list, freeze, show."}]}
 
     return {"lines": [{"type": "err", "text": f"Lệnh không hỗ trợ: '{cmd}'. Gõ 'help' để xem danh sách."}]}
 
@@ -4209,6 +4666,24 @@ AI_TOOLS = [
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pip_install",
+            "description": "Cài đặt thư viện Python thiếu (ví dụ flask, requests, pandas, pillow...) bằng pip và tự động thêm vào requirements.txt.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "packages": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Danh sách tên gói cần cài, ví dụ ['flask', 'flask-cors']",
+                    }
+                },
+                "required": ["packages"],
             },
         },
     },
@@ -4480,6 +4955,14 @@ def execute_ai_tool(
             UNDO_HISTORY.pop(norm, None)
             return json.dumps({"ok": True, "deleted": norm}, ensure_ascii=False), ui_events
 
+        if name == "pip_install":
+            pkgs = [str(p).strip() for p in (args.get("packages") or []) if str(p).strip()]
+            if not pkgs:
+                return json.dumps({"ok": False, "error": "Danh sách packages trống."}, ensure_ascii=False), ui_events
+            res = run_pip_command(["install"] + pkgs, save_packages=pkgs, timeout=90)
+            ui_events.append({"event": "pip_installed", "packages": pkgs, "ok": res["ok"], "added": res.get("added_to_requirements", [])})
+            return json.dumps({"ok": res["ok"], "packages": pkgs, "added_to_requirements": res.get("added_to_requirements", []), "stdout": res["stdout"][-1200:], "stderr": res["stderr"][-1200:]}, ensure_ascii=False), ui_events
+
         if name == "rename_file":
             old_norm, old_target = safe_resolve(str(args.get("old_path", "")))
             new_norm, new_target = safe_resolve(str(args.get("new_path", "")))
@@ -4509,7 +4992,7 @@ def build_attachments_context(attachment_ids: List[str]) -> Tuple[str, List[Dict
     """Build text context for ZIP/files + vision image blocks for meoai.top."""
     text_parts: List[str] = []
     image_blocks: List[Dict[str, Any]] = []
-    budget = 140_000  # plenty of room with 1M context while keeping requests snappy
+    budget = 350_000  # extended 1M context budget for meoai.top Opus/JB models
 
     for att_id in attachment_ids:
         att = CHAT_ATTACHMENTS.get(att_id)
@@ -4552,6 +5035,8 @@ class ChatRequest(BaseModel):
     active_file: str = ""
     mode: str = "patch"  # "patch" | "ask"
     review_mode: bool = False
+    power_mode: bool = True
+    max_tokens: Optional[int] = None
     attachment_ids: List[str] = []
     terminal_logs: str = ""
 
@@ -4590,11 +5075,13 @@ async def api_chat_stream(
 
         system_prompt = f"""Bạn là HuyDaiXuCoderPython — trợ lý lập trình AI CHUYÊN BIỆT 100% CHO PYTHON trên nền tảng HuyDaiXu Code X (powered by meoai.top).
 
-QUY TẮC BẮT BUỘC:
-1. CHỈ HỖ TRỢ PYTHON (FastAPI, Flask, bot, script, thuật toán, dữ liệu, automation, HTML/CSS template nhỏ *chỉ* khi nằm trong code Python web preview). Nếu người dùng hỏi ngôn ngữ khác (PHP, Java, C++, Go, Rust, v.v.), lịch sự nhắc rằng bản HuyDaiXuCoderPython chỉ hỗ trợ Python và gợi ý giải pháp Python tương đương.
-2. Trả lời bằng tiếng Việt rõ ràng, súc tích, chuyên nghiệp.
-3. {mode_instruction}
-4. Nếu người dùng đính kèm file hoặc file `.zip`, hãy phân tích kỹ cấu trúc và nội dung đính kèm (đã đính kèm bên dưới).
+QUY TẮC SIÊU THÔNG MINH (VIẾT CODE NHANH, ĐÚNG, KHÔNG LỖI):
+1. CHỈ HỖ TRỢ PYTHON (FastAPI, Flask, bot Telegram/Discord, script, thuật toán, dữ liệu, automation, HTML/CSS template nhỏ *chỉ* khi nằm trong code Python web preview). Nếu người dùng hỏi ngôn ngữ khác, lịch sự gợi ý giải pháp Python tương đương.
+2. Trước khi sửa file: gọi `get_file_outline` (nếu file dài) hoặc `open_file(path)` để đọc đúng dòng & thụt lề; sửa bằng `edit_file_lines` (chỉ vá đúng đoạn, tuyệt đối không ghi đè cả file).
+3. Viết code Python sạch, có type hint rõ ràng, xử lý exception cụ thể, tối ưu hiệu năng và kiểm tra ngay bằng `check_python_syntax` / `run_python`. Nếu gặp `ModuleNotFoundError`, tự gọi `pip_install(packages=[...])` rồi chạy lại để xác minh!
+4. Trả lời bằng tiếng Việt ngắn gọn, đúng trọng tâm: nêu file đã sửa, dòng thay đổi, và kết quả test/chạy thử.
+5. {mode_instruction}
+6. Nếu người dùng đính kèm file hoặc file `.zip`, hãy phân tích kỹ cấu trúc và dùng `read_attachment` khi cần xem sâu file bên trong ZIP.
 
 Workspace hiện tại:
 {ws_summary}
@@ -4606,12 +5093,13 @@ Log Terminal gần nhất:
         att_text, image_blocks = build_attachments_context(req.attachment_ids)
 
         convo: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        for idx, m in enumerate(req.messages[-16:]):
+        hist = req.messages[-40:] if req.power_mode else req.messages[-16:]
+        for idx, m in enumerate(hist):
             role = m.get("role", "user")
             if role not in ("user", "assistant"):
                 continue
             content = str(m.get("content", ""))
-            is_last_user = (role == "user" and idx == len(req.messages[-16:]) - 1)
+            is_last_user = (role == "user" and idx == len(hist) - 1)
             if is_last_user and (att_text or image_blocks):
                 combined_text = content + (f"\n\n{att_text}" if att_text else "")
                 if image_blocks:
@@ -4641,13 +5129,15 @@ Log Terminal gần nhất:
             for step in range(1, MAX_AGENT_STEPS + 1):
                 resp = None
                 last_err_msg = ""
+                target_max_tokens = req.max_tokens or (16384 if req.power_mode else 8192)
                 for attempt_idx, try_model in enumerate(candidate_models):
                     payload = {
                         "model": try_model,
                         "messages": convo,
                         "tools": tools_to_use,
                         "tool_choice": "auto",
-                        "temperature": 0.2,
+                        "temperature": 0.15 if req.power_mode else 0.25,
+                        "max_tokens": target_max_tokens,
                     }
                     try:
                         r = await client.post(
@@ -4669,6 +5159,21 @@ Log Terminal gần nhất:
                         active_model_used = try_model
                         break
                     last_err_msg = f"meoai.top HTTP {r.status_code} ({try_model}): {r.text[:300]}"
+                    if r.status_code == 400 and "max_tokens" in r.text.lower() and payload.get("max_tokens", 0) > 8192:
+                        payload["max_tokens"] = 8192
+                        r2 = await client.post(
+                            f"{base_url}/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {api_key}",
+                                "Content-Type": "application/json",
+                                "User-Agent": "HuyDaiXuCoderPython/5.0-MAX",
+                            },
+                            json=payload,
+                        )
+                        if r2.status_code == 200:
+                            resp = r2
+                            active_model_used = try_model
+                            break
                     if r.status_code in (429, 500, 502, 503, 504, 404):
                         await _asyncio.sleep(0.7 * (attempt_idx + 1))
                         continue
