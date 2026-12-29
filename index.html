@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>LC79 · SUPER VIP AI Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.2.0/crypto-js.min.js"></script>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  :root{
+    --primary:#e63946;--primary-2:#ff4d6d;--primary-dark:#b5172a;
+    --gold:#f4b400;--accent:#ffb703;--ink:#0d1117;--muted:#6b7280;
+    --line:#e5e7eb;--bg:#f6f7fb;--success:#10b981;--danger:#ef4444;
+    --blue:#3b82f6;--purple:#8b5cf6;--amber:#f59e0b;
+    --shadow-sm:0 2px 8px rgba(15,23,42,.04);
+    --shadow-md:0 8px 24px rgba(15,23,42,.06);
+    --shadow-lg:0 20px 50px rgba(15,23,42,.1);
+  }
+  body{font-family:'Plus Jakarta Sans',sans-serif;background:var(--bg);color:#1f2937;min-height:100vh;line-height:1.5;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;background-image:radial-gradient(circle at 10% 0%,rgba(230,57,70,.06) 0%,transparent 40%),radial-gradient(circle at 90% 10%,rgba(59,130,246,.06) 0%,transparent 40%);background-attachment:fixed}
+  code,input,select{user-select:text;-webkit-user-select:text}
+
+  .header{background:rgba(255,255,255,.85);backdrop-filter:saturate(180%) blur(16px);-webkit-backdrop-filter:saturate(180%) blur(16px);border-bottom:1px solid rgba(15,23,42,.06);position:sticky;top:0;z-index:100}
+  .header-inner{max-width:1240px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink)}
+  .brand-mark{width:40px;height:40px;border-radius:11px;background:linear-gradient(135deg,var(--primary-2),var(--primary-dark));display:grid;place-items:center;color:#fff;font-family:'Space Grotesk';font-weight:700;font-size:12px;box-shadow:0 6px 16px rgba(230,57,70,.35)}
+  .brand-name{display:flex;flex-direction:column;line-height:1.15}
+  .brand-name strong{font-family:'Space Grotesk';font-size:14px;font-weight:700;color:var(--ink)}
+  .brand-name small{font-size:10px;letter-spacing:1.6px;color:var(--muted);text-transform:uppercase;font-weight:600}
+  .header-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .status-pill{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:999px;background:#fff;border:1px solid var(--line);font-size:12px;font-weight:600;color:var(--ink);box-shadow:var(--shadow-sm)}
+  .status-dot{width:9px;height:9px;border-radius:50%;background:#9ca3af;box-shadow:0 0 0 3px rgba(0,0,0,.08)}
+  .status-dot.live{background:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.28);animation:pulse 1.5s infinite}
+  .status-dot.off{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,.28)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+
+  .user-chip{display:flex;align-items:center;gap:8px;padding:4px 12px 4px 4px;background:#fff;border:1px solid var(--line);border-radius:999px;font-size:13px;font-weight:600;color:var(--ink);max-width:200px}
+  .user-chip .avatar{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,var(--primary-2),var(--primary-dark));color:#fff;display:grid;place-items:center;font-size:11px;font-weight:700;text-transform:uppercase;flex-shrink:0}
+  .user-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .btn-logout{padding:8px 14px;background:#fef2f2;color:var(--primary);border:1px solid #fecaca;border-radius:9px;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:.2s}
+  .btn-logout:hover{background:#fee2e2}
+
+  #loginView{display:none;min-height:100vh;flex-direction:column}
+  .login-main{flex:1;display:grid;grid-template-columns:1fr 1fr;max-width:1180px;width:100%;margin:0 auto;padding:24px 20px;gap:32px;align-items:center}
+  .brand-panel{position:relative;min-height:520px;border-radius:22px;padding:40px 36px;color:#fff;background:radial-gradient(circle at 20% 10%,rgba(255,183,3,.18) 0%,transparent 40%),radial-gradient(circle at 90% 90%,rgba(255,77,109,.25) 0%,transparent 45%),linear-gradient(150deg,#1a1f2e 0%,#0d1117 60%,#1a0a10 100%);overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;box-shadow:var(--shadow-lg);isolation:isolate}
+  .brand-panel::before{content:'';position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:40px 40px;mask-image:radial-gradient(ellipse at 50% 0%,#000 30%,transparent 75%);-webkit-mask-image:radial-gradient(ellipse at 50% 0%,#000 30%,transparent 75%)}
+  .brand-panel>*{position:relative;z-index:1}
+  .badge-new{display:inline-flex;align-items:center;gap:7px;padding:5px 11px 5px 7px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);width:fit-content}
+  .badge-new .dot{width:6px;height:6px;border-radius:50%;background:var(--success);box-shadow:0 0 0 3px rgba(16,185,129,.25)}
+  .brand-panel h1{font-family:'Space Grotesk';font-size:clamp(24px,3vw,36px);line-height:1.18;font-weight:700;letter-spacing:-.7px;margin:18px 0 12px;max-width:440px}
+  .brand-panel h1 .grad{background:linear-gradient(120deg,#ff4d6d 0%,#ffb703 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+  .brand-panel p.lead{font-size:14.5px;line-height:1.7;color:rgba(255,255,255,.65);max-width:420px}
+  .feature-list{display:grid;gap:10px;margin-top:24px}
+  .feature-item{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:11px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
+  .feature-icon{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,rgba(255,77,109,.25),rgba(255,183,3,.2));display:grid;place-items:center;flex-shrink:0;color:#ffb703;font-size:14px}
+  .feature-item strong{display:block;font-size:13px;font-weight:600;color:#fff;margin-bottom:1px}
+  .feature-item small{font-size:11.5px;color:rgba(255,255,255,.55)}
+  .login-panel{display:flex;justify-content:center;align-items:center}
+  .login-card{width:100%;max-width:420px;background:#fff;border-radius:18px;padding:36px 30px 32px;border:1px solid var(--line);box-shadow:var(--shadow-md)}
+  .login-card h2{font-family:'Space Grotesk';font-size:22px;font-weight:700;color:var(--ink);margin-bottom:5px}
+  .login-card .subtitle{font-size:13.5px;color:var(--muted);margin-bottom:24px}
+  .alert{display:none;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:10px;font-size:13px;margin-bottom:16px}
+  .alert.show{display:flex}
+  .alert.error{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c}
+  .field{margin-bottom:16px}
+  .field label{display:block;font-size:12.5px;font-weight:600;color:#374151;margin-bottom:6px}
+  .input-box{position:relative}
+  .input-box input{width:100%;padding:12px 42px 12px 40px;font-size:14px;font-family:inherit;color:var(--ink);background:#fff;border:1.5px solid #e5e7eb;border-radius:10px;outline:none;font-weight:500;transition:.2s}
+  .input-box input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(230,57,70,.1)}
+  .input-box .lead{position:absolute;left:13px;top:50%;transform:translateY(-50%);width:17px;height:17px;color:#9ca3af;pointer-events:none}
+  .btn-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:7px;border:none;background:transparent;color:#9ca3af;cursor:pointer;display:grid;place-items:center;font-size:15px}
+  .btn-submit{width:100%;padding:13px;font-size:14.5px;font-weight:600;font-family:inherit;color:#fff;background:linear-gradient(135deg,var(--primary-2),var(--primary-dark));border:none;border-radius:10px;cursor:pointer;box-shadow:0 5px 16px rgba(230,57,70,.32);display:flex;align-items:center;justify-content:center;gap:8px;transition:.2s}
+  .btn-submit:hover:not(:disabled){transform:translateY(-1px)}
+  .btn-submit:disabled{opacity:.7;cursor:not-allowed}
+  .spinner{width:15px;height:15px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;display:none}
+  .btn-submit.loading .spinner{display:block}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .footer{background:#fff;border-top:1px solid var(--line);padding:16px 20px;text-align:center;font-size:12px;color:var(--muted);margin-top:auto}
+  .footer b{background:linear-gradient(135deg,var(--primary-2),var(--primary-dark));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;font-weight:700}
+
+  @media(max-width:900px){.login-main{grid-template-columns:1fr;padding:18px 16px;gap:20px}.brand-panel{min-height:auto;padding:28px 24px}.brand-panel h1{font-size:22px;margin:14px 0 10px}.feature-list{display:none}}
+
+  #dashboardView{display:none;flex-direction:column;min-height:100vh}
+  .dash{flex:1;max-width:1240px;width:100%;margin:0 auto;padding:20px;display:flex;flex-direction:column;gap:14px}
+
+  .welcome-card{background:linear-gradient(135deg,#ff4d6d 0%,#b5172a 50%,#8b0f1f 100%);color:#fff;padding:22px 24px;border-radius:20px;display:flex;align-items:center;gap:16px;box-shadow:0 14px 32px rgba(230,57,70,.32);position:relative;overflow:hidden;isolation:isolate}
+  .welcome-card::before{content:'';position:absolute;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.2),transparent 70%);top:-120px;right:-100px;z-index:0}
+  .welcome-avatar{width:58px;height:58px;border-radius:15px;background:rgba(255,255,255,.24);backdrop-filter:blur(8px);display:grid;place-items:center;font-size:23px;font-weight:800;font-family:'Space Grotesk';border:2px solid rgba(255,255,255,.35);text-transform:uppercase;flex-shrink:0;position:relative;z-index:1}
+  .welcome-info{position:relative;z-index:1;flex:1;min-width:0}
+  .welcome-info .greet{font-size:12px;opacity:.92;margin-bottom:2px;font-weight:500}
+  .welcome-info h2{font-family:'Space Grotesk';font-size:20px;font-weight:700;margin-bottom:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.3px}
+  .badge-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .level-badge{display:inline-flex;align-items:center;gap:5px;padding:4px 12px;background:linear-gradient(135deg,#ffb703,#ff8c00);border-radius:999px;font-size:11px;font-weight:800;color:#1a1f2e;text-transform:uppercase;letter-spacing:.4px}
+  .level-badge.dark{background:rgba(13,17,23,.5);color:#fff;border:1px solid rgba(255,255,255,.25)}
+
+  .card{background:#fff;border-radius:18px;padding:20px 22px;border:1px solid rgba(15,23,42,.06);box-shadow:var(--shadow-md);transition:box-shadow .2s}
+  .card:hover{box-shadow:var(--shadow-lg)}
+  .card h3{font-family:'Space Grotesk';font-size:14.5px;font-weight:700;color:var(--ink);margin-bottom:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;letter-spacing:-.2px}
+  .card h3 .badge{margin-left:auto;font-size:10.5px;font-weight:700;color:var(--muted);background:#f3f4f6;padding:3px 9px;border-radius:6px;letter-spacing:.3px}
+
+  .settings-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
+  @media(max-width:900px){.settings-grid{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:520px){.settings-grid{grid-template-columns:1fr}}
+  .setting-item label{display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:6px}
+  .setting-item input,.setting-item select{width:100%;padding:10px 12px;font-size:13.5px;font-family:inherit;font-weight:600;color:var(--ink);background:#f9fafb;border:1.5px solid #e5e7eb;border-radius:10px;outline:none;transition:.2s}
+  .setting-item input:focus,.setting-item select:focus{border-color:var(--primary);background:#fff;box-shadow:0 0 0 3px rgba(230,57,70,.1)}
+  .setting-hint{font-size:10.5px;color:var(--muted);margin-top:4px}
+  .toggles-row{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:14px;padding:10px 12px;background:#f8fafc;border-radius:10px;border:1px solid #eef2f6}
+  .toggle-lbl{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:#334155;cursor:pointer}
+  .toggle-lbl input{width:16px;height:16px;accent-color:var(--primary)}
+
+  .settings-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .btn-save{flex:1;min-width:140px;padding:12px 20px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;border:none;border-radius:11px;font-family:inherit;font-size:13.5px;font-weight:700;cursor:pointer;box-shadow:0 6px 16px rgba(59,130,246,.3);transition:.2s}
+  .btn-save:hover{transform:translateY(-1px)}
+  .btn-save.saved{background:linear-gradient(135deg,#10b981,#059669)}
+  .btn-auto{padding:12px 24px;border:none;border-radius:11px;font-family:inherit;font-size:13.5px;font-weight:700;cursor:pointer;transition:.25s;min-width:170px}
+  .btn-auto.off{background:#f3f4f6;color:#6b7280;border:1.5px solid #e5e7eb}
+  .btn-auto.on{background:linear-gradient(135deg,#10b981,#059669);color:#fff;box-shadow:0 8px 20px rgba(16,185,129,.4)}
+  .btn-auto.paused{background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;box-shadow:0 8px 20px rgba(245,158,11,.4)}
+  .btn-sec{padding:9px 14px;background:#f3f4f6;color:#1f2937;border:1px solid #e5e7eb;border-radius:9px;font-family:inherit;font-size:12px;font-weight:700;cursor:pointer;transition:.15s}
+  .btn-sec:hover{background:#e5e7eb}
+  .btn-sec.tai{background:#dbeafe;color:#1d4ed8;border-color:#93c5fd}
+  .btn-sec.xiu{background:#fee2e2;color:#b91c1c;border-color:#fca5a5}
+  .btn-sec.purple{background:#ede9fe;color:#6d28d9;border-color:#c4b5fd}
+
+  .auto-status{margin-top:12px;padding:11px 15px;border-radius:11px;background:#f8f9fb;border:1px solid #eef0f4;font-size:12.5px;color:#374151;display:flex;align-items:center;gap:8px;flex-wrap:wrap;transition:.3s}
+  .auto-status.active{background:linear-gradient(135deg,#ecfdf5,#d1fae5);border-color:#a7f3d0;color:#065f46}
+  .auto-status.paused{background:linear-gradient(135deg,#fef3c7,#fde68a);border-color:#fbbf24;color:#92400e}
+
+  .session-card{background:linear-gradient(135deg,#1a1f2e,#0d1117);color:#fff;border-radius:20px;padding:22px 24px;box-shadow:0 14px 34px rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.06);position:relative;overflow:hidden;isolation:isolate}
+  .session-card::before{content:'';position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:32px 32px;mask-image:radial-gradient(ellipse at 50% 0%,#000 30%,transparent 75%);-webkit-mask-image:radial-gradient(ellipse at 50% 0%,#000 30%,transparent 75%)}
+  .session-card>*{position:relative;z-index:1}
+  .session-head{display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .session-id{font-family:'Space Grotesk';font-size:22px;font-weight:800;letter-spacing:-.5px}
+  .session-tag{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;padding:4px 10px;border-radius:6px;background:rgba(255,255,255,.1);color:#cbd5e1}
+  .session-tag.betting{background:rgba(16,185,129,.22);color:#34d399;animation:pulse 2s infinite}
+  .session-tag.regime{background:rgba(139,92,246,.26);color:#c4b5fd}
+  .session-tag.flip{background:rgba(245,158,11,.28);color:#fcd34d;animation:pulse 1.6s infinite}
+  .session-tag.warn{background:rgba(239,68,68,.28);color:#fca5a5}
+  .pred-row{display:grid;grid-template-columns:1.1fr 1fr;gap:14px}
+  @media(max-width:680px){.pred-row{grid-template-columns:1fr}}
+  .pred-main,.result-main{text-align:center;padding:16px 12px;border-radius:13px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09)}
+  .pred-label{font-size:11px;letter-spacing:1.4px;color:#94a3b8;text-transform:uppercase;font-weight:700;margin-bottom:8px}
+  .pred-big{font-family:'Space Grotesk';font-size:40px;font-weight:800;letter-spacing:-1px;line-height:1}
+  .pred-big.tai{color:#60a5fa;text-shadow:0 0 24px rgba(96,165,250,.4)}
+  .pred-big.xiu{color:#f87171;text-shadow:0 0 24px rgba(248,113,113,.4)}
+  .pred-big.empty{color:#64748b;font-size:17px;font-weight:500;letter-spacing:0}
+  .pred-sub{font-size:12px;color:#cbd5e1;margin-top:8px}
+  .result-big{font-family:'Space Grotesk';font-size:34px;font-weight:800;letter-spacing:-1px;line-height:1}
+  .result-big.tai{color:#60a5fa}.result-big.xiu{color:#f87171}
+  .result-big.empty{color:#64748b;font-size:16px;font-weight:500}
+  .dices{font-family:'Consolas',monospace;font-size:13px;color:#cbd5e1;margin-top:8px;letter-spacing:2px}
+  .result-mark{font-size:12px;font-weight:700;margin-top:7px}
+  .result-mark.ok{color:#34d399}.result-mark.fail{color:#f87171}.result-mark.none{color:#94a3b8}
+
+  .hazard-wrap{margin-top:14px;padding:12px 14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:12px}
+  .hazard-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:7px;color:#cbd5e1;gap:8px;flex-wrap:wrap}
+  .hazard-bar{height:10px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden}
+  .hazard-fill{height:100%;width:50%;border-radius:999px;background:linear-gradient(90deg,#10b981,#f59e0b,#ef4444);transition:width .4s ease}
+
+  .pools-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+  @media(max-width:900px){.pools-grid{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:480px){.pools-grid{grid-template-columns:1fr}}
+  .pool-box{padding:14px;border-radius:13px;background:#f8fafc;border:1px solid #e2e8f0}
+  .pool-title{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:#475569;display:flex;justify-content:space-between;margin-bottom:8px}
+  .pool-bar{height:9px;border-radius:999px;background:#ef4444;overflow:hidden;margin-bottom:7px}
+  .pool-bar-tai{height:100%;background:#3b82f6;transition:width .35s ease}
+  .pool-nums{display:flex;justify-content:space-between;font-family:'Space Grotesk';font-size:12px;font-weight:700}
+  .pool-nums .t{color:#1d4ed8}.pool-nums .x{color:#b91c1c}
+  .pool-meta{font-size:10.5px;color:var(--muted);margin-top:5px}
+
+  .analysis-box{display:grid;gap:7px;padding:13px 15px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;color:#334155}
+  .analysis-box div b{color:#0f172a}
+
+  .stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  @media(max-width:900px){.stats-grid{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:480px){.stats-grid{grid-template-columns:1fr}}
+  .stat-card{background:#fff;border-radius:16px;padding:18px;border:1px solid rgba(15,23,42,.06);box-shadow:var(--shadow-md);position:relative;overflow:hidden}
+  .stat-card::before{content:'';position:absolute;top:0;left:0;right:0;height:4px}
+  .stat-card.balance::before{background:linear-gradient(90deg,#ffb703,#f4b400)}
+  .stat-card.pl::before{background:linear-gradient(90deg,#10b981,#059669)}
+  .stat-card.pl.neg::before{background:linear-gradient(90deg,#ef4444,#b91c1c)}
+  .stat-card.wr::before{background:linear-gradient(90deg,#8b5cf6,#6366f1)}
+  .stat-card.wagered::before{background:linear-gradient(90deg,#3b82f6,#1d4ed8)}
+  .stat-icon{position:absolute;top:16px;right:16px;width:32px;height:32px;border-radius:9px;display:grid;place-items:center;font-size:15px;opacity:.7}
+  .stat-card.balance .stat-icon{background:#fef3c7}.stat-card.pl .stat-icon{background:#d1fae5}.stat-card.pl.neg .stat-icon{background:#fee2e2}.stat-card.wr .stat-icon{background:#ede9fe}.stat-card.wagered .stat-icon{background:#dbeafe}
+  .stat-label{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px}
+  .stat-value{font-family:'Space Grotesk';font-size:22px;font-weight:700;color:var(--ink);letter-spacing:-.5px;word-break:break-all}
+  .stat-value.pos{color:var(--success)}.stat-value.neg{color:var(--danger)}
+  .stat-hint{font-size:10.5px;color:var(--muted);margin-top:4px;font-weight:500}
+
+  .charts-grid{display:grid;grid-template-columns:2fr 1fr;gap:14px}
+  @media(max-width:900px){.charts-grid{grid-template-columns:1fr}}
+  .chart-container{position:relative;height:220px;width:100%}
+  .chart-empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:13px;font-style:italic;pointer-events:none}
+
+  .table-wrap{overflow-x:auto;margin:0 -22px;padding:0 22px}
+  table.bet-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:600px}
+  table.bet-table thead th{text-align:left;padding:9px 10px;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);border-bottom:1.5px solid var(--line);background:#f9fafb}
+  table.bet-table tbody td{padding:10px;border-bottom:1px solid #f3f4f6;font-weight:500}
+  table.bet-table tbody tr:hover{background:#f9fafb}
+  table.bet-table tbody tr:last-child td{border-bottom:none}
+  .badge-mini{display:inline-block;padding:2px 8px;border-radius:6px;font-size:10.5px;font-weight:700;letter-spacing:.3px}
+  .badge-mini.tai{background:#dbeafe;color:#1d4ed8}
+  .badge-mini.xiu{background:#fee2e2;color:#b91c1c}
+  .badge-mini.win{background:#d1fae5;color:#047857}
+  .badge-mini.loss{background:#fee2e2;color:#b91c1c}
+  .badge-mini.cat-theo_cau{background:#dbeafe;color:#1e40af}
+  .badge-mini.cat-be_cau{background:#fee2e2;color:#991b1b}
+  .badge-mini.cat-hybrid{background:#fef3c7;color:#92400e}
+  .badge-mini.cat-ml{background:#ede9fe;color:#5b21b6}
+  .pl-cell{font-family:'Space Grotesk';font-weight:700;text-align:right}
+  .pl-cell.pos{color:var(--success)}.pl-cell.neg{color:var(--danger)}
+  .num-cell{font-family:'Space Grotesk';font-weight:600;text-align:right;color:var(--ink)}
+  .table-empty{padding:28px;text-align:center;color:var(--muted);font-size:13px;font-style:italic}
+
+  .recent-10{display:grid;grid-template-columns:repeat(10,1fr);gap:8px}
+  @media(max-width:720px){.recent-10{grid-template-columns:repeat(5,1fr)}}
+  .hist-big{aspect-ratio:1;display:grid;place-items:center;border-radius:11px;font-family:'Space Grotesk';font-weight:800;font-size:18px;color:#fff;box-shadow:0 3px 8px rgba(0,0,0,.08)}
+  .hist-big.tai{background:linear-gradient(135deg,#3b82f6,#1d4ed8)}
+  .hist-big.xiu{background:linear-gradient(135deg,#ef4444,#b91c1c)}
+  .hist-big.empty{background:#f3f4f6;color:#d1d5db;font-size:13px}
+  .history-grid{display:flex;flex-wrap:wrap;gap:5px}
+  .hist-chip{min-width:34px;text-align:center;padding:5px 8px;border-radius:7px;font-size:11px;font-weight:700;color:#fff;font-family:'Space Grotesk'}
+  .hist-chip.tai{background:linear-gradient(135deg,#3b82f6,#1d4ed8)}
+  .hist-chip.xiu{background:linear-gradient(135deg,#ef4444,#b91c1c)}
+  .hist-chip.core{min-width:auto;padding:5px 10px;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe}
+  .hist-empty{font-size:12px;color:var(--muted);font-style:italic}
+
+  .manual-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .manual-bar input{width:130px;padding:8px 10px;border:1.5px solid #e5e7eb;border-radius:9px;font-size:12.5px}
+  .ml-grid{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+  .ml-stats{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:#334155}
+  .ml-stats b{color:#0f172a}
+
+  .event-list{font-family:'Consolas',monospace;font-size:11.5px;background:#0d1117;color:#c9d1d9;padding:12px 14px;border-radius:11px;max-height:220px;overflow-y:auto;line-height:1.65;word-break:break-word}
+  .event-list .t{color:#6e7681}
+
+  .loading-overlay{position:fixed;inset:0;background:rgba(246,247,251,.95);display:grid;place-items:center;z-index:999;transition:opacity .3s;backdrop-filter:blur(6px)}
+  .loading-overlay.hidden{opacity:0;pointer-events:none}
+  .loading-box{background:#fff;padding:36px 44px;border-radius:20px;box-shadow:var(--shadow-lg);text-align:center;max-width:360px}
+  .loading-spin{width:48px;height:48px;border:4px solid #f3f4f6;border-top-color:var(--primary);border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 18px}
+  .disclaimer{font-size:11px;color:#64748b;margin-top:6px}
+</style>
+</head>
+<body>
+
+<div class="loading-overlay" id="loadingOverlay">
+  <div class="loading-box">
+    <div class="loading-spin"></div>
+    <h3>Đang kiểm tra phiên đăng nhập...</h3>
+    <p>Vui lòng chờ giây lát.</p>
+  </div>
+</div>
+
+<!-- LOGIN VIEW -->
+<div id="loginView">
+  <header class="header">
+    <div class="header-inner">
+      <a href="#" class="brand">
+        <div class="brand-mark">HDX</div>
+        <div class="brand-name"><strong>LC79 · SUPER VIP AI</strong><small>Theo Cầu · Bẻ Cầu · ML Ensemble</small></div>
+      </a>
+    </div>
+  </header>
+
+  <main class="login-main">
+    <section class="brand-panel">
+      <div>
+        <div class="badge-new"><span class="dot"></span>All-in-One algo.py · 4.900+ dòng không rút gọn</div>
+        <h1>Đăng nhập acc của bạn<br><span class="grad">HDX Super VIP AI</span></h1>
+        <p class="lead">Tích hợp trọn bộ 35 Cores LC79 + 13 phương pháp gốc + 11 thuật toán Theo Cầu + 15 thuật toán Bẻ Cầu / Anti-Trap + Online Logistic + HDX Ensemble ML (Logistic, RF, GB, XGBoost, LightGBM, CatBoost, LSTM, GRU).</p>
+        <div class="feature-list">
+          <div class="feature-item">
+            <div class="feature-icon">⚡</div>
+            <div><strong>Theo Cầu + Bẻ Cầu tự động</strong><small>Survival hazard, pattern trap, auto-flip chống bịp</small></div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">🧠</div>
+            <div><strong>HDX Ultimate AI Ensemble</strong><small>Walk-forward validation, SQLite WAL, Brier score thật</small></div>
+          </div>
+          <div class="feature-item">
+            <div class="feature-icon">🛡️</div>
+            <div><strong>Quản lý rủi ro thông minh</strong><small>Nghỉ sau N tay thua, tự skip khi các nhóm mâu thuẫn</small></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="login-panel">
+      <div class="login-card">
+        <h2>Đăng nhập 👋</h2>
+        <p class="subtitle">Nhập tài khoản game của bạn</p>
+        <div class="alert error" id="alertBox"><span id="alertText"></span></div>
+        <form id="loginForm" novalidate>
+          <div class="field">
+            <label for="username">Tên đăng nhập</label>
+            <div class="input-box">
+              <input type="text" id="username" placeholder="Tên đăng nhập game" autocomplete="username" required />
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            </div>
+          </div>
+          <div class="field">
+            <label for="password">Mật khẩu</label>
+            <div class="input-box">
+              <input type="password" id="password" placeholder="Mật khẩu" autocomplete="current-password" required />
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <button type="button" class="btn-eye" id="togglePass">👁</button>
+            </div>
+          </div>
+          <button type="submit" class="btn-submit" id="btnLogin">
+            <span class="spinner"></span><span class="btn-text">Đăng nhập & Kết nối WS</span>
+          </button>
+        </form>
+      </div>
+    </section>
+  </main>
+  <footer class="footer">© 2026 LC79 × HDX Ultimate AI — <b>Tách sạch algo.py · main.py · index.html</b></footer>
+</div>
+
+<!-- DASHBOARD VIEW -->
+<div id="dashboardView">
+  <header class="header">
+    <div class="header-inner">
+      <a href="#" class="brand">
+        <div class="brand-mark">HDX</div>
+        <div class="brand-name"><strong>LC79 · SUPER VIP AI</strong><small>Theo Cầu · Bẻ Cầu · ML</small></div>
+      </a>
+      <div class="header-right">
+        <div class="status-pill"><span class="status-dot" id="wsDot"></span><span id="wsLabel">Đang kết nối...</span></div>
+        <div class="user-chip"><div class="avatar" id="userAvatar">U</div><span id="userChipName">User</span></div>
+        <button class="btn-logout" id="btnLogout">Đăng xuất</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dash">
+    <div class="welcome-card">
+      <div class="welcome-avatar" id="welcomeAvatar">U</div>
+      <div class="welcome-info">
+        <div class="greet">35 Cores + 13 LC79 + 11 Theo Cầu + 15 Bẻ Cầu + Online LR + HDX ML Ensemble</div>
+        <h2 id="welcomeName">Đang chờ...</h2>
+        <div class="badge-row">
+          <span class="level-badge" id="statBadge">ĐANG KHỞI ĐỘNG</span>
+          <span class="level-badge dark" id="modeBadge">MODE: AUTO_VIP</span>
+          <span class="level-badge dark" id="totalHistBadge">0 phiên</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- SETTINGS -->
+    <div class="card">
+      <h3>⚙️ Cài đặt Auto Cược & Chiến thuật Cầu <span class="badge" id="settingsHintBadge">AUTO_VIP</span></h3>
+      <div class="settings-grid">
+        <div class="setting-item">
+          <label>💰 Tiền cược mỗi ván (VNĐ)</label>
+          <input type="number" id="baseBetInput" value="10000" min="1000" step="1000">
+          <div class="setting-hint">Tối thiểu 1.000đ</div>
+        </div>
+        <div class="setting-item">
+          <label>🛑 Nghỉ sau N tay thua</label>
+          <input type="number" id="maxLossesInput" value="3" min="1" max="20">
+          <div class="setting-hint">Tự bật lại khi paper thắng</div>
+        </div>
+        <div class="setting-item">
+          <label>🎯 Độ tin cậy tối thiểu (%)</label>
+          <input type="number" id="minConfInput" value="55" min="50" max="95" step="1">
+          <div class="setting-hint">Chỉ bet khi ≥ ngưỡng này</div>
+        </div>
+        <div class="setting-item">
+          <label>🧭 Chế độ đánh cầu</label>
+          <select id="strategyModeSelect">
+            <option value="AUTO_VIP">AUTO VIP (Tự cân Theo + Bẻ + ML)</option>
+            <option value="THEO_CAU">THEO CẦU (Ưu tiên Bệt / 1-1 / 2-2)</option>
+            <option value="BE_CAU">BẺ CẦU (Ưu tiên Anti-Trap / Hazard)</option>
+            <option value="HYBRID_CONTRARIAN">ĐẢO CẦU ANTI-BỊP (Thua 2 tự lật)</option>
+          </select>
+          <div class="setting-hint">Có thể đổi trực tiếp khi chạy</div>
+        </div>
+      </div>
+      <div class="toggles-row">
+        <label class="toggle-lbl"><input type="checkbox" id="autoFlipCheck" checked> 🔄 Bật Auto-Flip chống bịp (tự đảo chiều khi AI gãy liên tiếp & hazard cao)</label>
+        <label class="toggle-lbl"><input type="checkbox" id="skipDisagreeCheck"> ⏭ Tự bỏ tay khi nhóm Theo Cầu & Bẻ Cầu mâu thuẫn</label>
+      </div>
+      <div class="settings-actions">
+        <button class="btn-save" id="btnSaveSettings">💾 Lưu cài đặt</button>
+        <button class="btn-auto off" id="btnToggleAuto">⚡ Bật Auto Cược</button>
+      </div>
+      <div class="auto-status" id="autoStatus">Auto: TẮT</div>
+    </div>
+
+    <!-- LIVE SESSION & HAZARD -->
+    <div class="session-card">
+      <div class="session-head">
+        <span class="session-id" id="sessId">#—</span>
+        <span class="session-tag" id="sessTag">WAITING</span>
+        <span class="session-tag regime" id="regimeTag">REGIME: —</span>
+        <span class="session-tag flip" id="flipTag" style="display:none">🔄 ANTI-BỊP FLIP</span>
+        <span class="session-tag warn" id="disagreeTag" style="display:none">⚠ MÂU THUẪN CẦU</span>
+      </div>
+      <div class="pred-row">
+        <div class="pred-main">
+          <div class="pred-label">🤖 SUPER VIP DỰ ĐOÁN</div>
+          <div class="pred-big empty" id="predVal">Chờ đủ 10 phiên</div>
+          <div class="pred-sub" id="predSub">Đang tích lũy...</div>
+        </div>
+        <div class="result-main">
+          <div class="pred-label">🎲 KẾT QUẢ PHIÊN TRƯỚC</div>
+          <div class="result-big empty" id="resultVal">—</div>
+          <div class="dices" id="resultDices">— · — · —</div>
+          <div class="result-mark none" id="resultMark">—</div>
+        </div>
+      </div>
+      <div class="hazard-wrap">
+        <div class="hazard-head">
+          <span>🔥 Nguy cơ <b>BẺ CẦU</b> (Break Hazard): <b id="hazardVal">50%</b></span>
+          <span>Xác suất gãy thực nghiệm ở tay hiện tại: <b id="empBreakVal">50%</b> · Phiếu: <b id="voteSplitVal">0T / 0X</b></span>
+        </div>
+        <div class="hazard-bar"><div class="hazard-fill" id="hazardFill"></div></div>
+      </div>
+    </div>
+
+    <!-- 4-POOL BREAKDOWN -->
+    <div class="card">
+      <h3>⚖️ So sánh 4 nhóm thuật toán (Theo Cầu vs Bẻ Cầu vs Cores vs ML) <span class="badge" id="aiTrustBadge">NONE</span></h3>
+      <div class="pools-grid" id="poolsGrid"></div>
+      <div class="analysis-box" id="analysisBox">
+        <div><b>Xu hướng:</b> Đang chờ dữ liệu...</div>
+      </div>
+    </div>
+
+    <!-- STATS -->
+    <div class="stats-grid">
+      <div class="stat-card balance">
+        <div class="stat-icon">💰</div>
+        <div class="stat-label">Số dư</div>
+        <div class="stat-value" id="balanceVal">—</div>
+        <div class="stat-hint">VND</div>
+      </div>
+      <div class="stat-card pl" id="plCard">
+        <div class="stat-icon" id="plIcon">📈</div>
+        <div class="stat-label">Tổng lãi/lỗ</div>
+        <div class="stat-value" id="plVal">0</div>
+        <div class="stat-hint" id="plHint">0 ván</div>
+      </div>
+      <div class="stat-card wr">
+        <div class="stat-icon">🎯</div>
+        <div class="stat-label">Win rate cược</div>
+        <div class="stat-value" id="wrVal">0%</div>
+        <div class="stat-hint" id="wrHint">AI acc: 0% · Gần 20: 0%</div>
+      </div>
+      <div class="stat-card wagered">
+        <div class="stat-icon">📊</div>
+        <div class="stat-label">Brier live / Đã cược</div>
+        <div class="stat-value" id="wageredVal">0</div>
+        <div class="stat-hint" id="streakHint">Best: 0 · Brier: —</div>
+      </div>
+    </div>
+
+    <!-- ML ENSEMBLE & TOOLS -->
+    <div class="card">
+      <h3>🤖 Trạng thái HDX Ultimate AI ML Ensemble <span class="badge" id="mlVersionBadge">Chưa train</span></h3>
+      <div class="ml-grid">
+        <div class="ml-stats" id="mlStatsText">Đang kiểm tra môi trường ML...</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn-sec purple" id="btnRetrain">🔄 Retrain ML</button>
+          <button class="btn-sec" id="btnExport">📥 Export JSON</button>
+        </div>
+      </div>
+      <div class="manual-bar" style="margin-top:12px;padding-top:12px;border-top:1px solid #eef2f6">
+        <span style="font-size:12px;font-weight:700;color:#475569">🧪 Nhập test tay:</span>
+        <button class="btn-sec tai" id="btnManualTai">+ TÀI</button>
+        <button class="btn-sec xiu" id="btnManualXiu">+ XỈU</button>
+        <input type="text" id="manualDiceInput" placeholder="VD: 3,4,5" />
+        <button class="btn-sec" id="btnManualDice">+ Xúc xắc</button>
+      </div>
+    </div>
+
+    <!-- CHARTS -->
+    <div class="charts-grid">
+      <div class="card">
+        <h3>📈 Biểu đồ lãi/lỗ tích lũy</h3>
+        <div class="chart-container"><canvas id="profitChart"></canvas><div class="chart-empty" id="profitEmpty">Chưa có dữ liệu cược</div></div>
+      </div>
+      <div class="card">
+        <h3>🎯 Tỷ lệ thắng/thua</h3>
+        <div class="chart-container"><canvas id="winChart"></canvas><div class="chart-empty" id="winEmpty">Chưa có dữ liệu</div></div>
+      </div>
+    </div>
+
+    <!-- TOP ALGOS LIVE VOTES -->
+    <div class="card">
+      <h3>🏆 Top Thuật toán dẫn đầu & Phiếu live <span class="badge" id="algoCountBadge">0 algos</span></h3>
+      <div class="table-wrap">
+        <table class="bet-table">
+          <thead>
+            <tr>
+              <th>Thuật toán</th>
+              <th>Nhóm</th>
+              <th>Phiếu</th>
+              <th style="text-align:right">Tự tin</th>
+              <th style="text-align:right">EWMA</th>
+              <th style="text-align:right">Trọng số</th>
+              <th style="text-align:right">W / T</th>
+            </tr>
+          </thead>
+          <tbody id="algoTableBody">
+            <tr><td colspan="7" class="table-empty">Đang chờ đủ 10 phiên để phân tích...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- BET HISTORY -->
+    <div class="card">
+      <h3>📋 Lịch sử cược <span class="badge" id="betCountBadge">0 ván</span></h3>
+      <div class="table-wrap">
+        <table class="bet-table">
+          <thead>
+            <tr>
+              <th>Phiên</th>
+              <th>Dự đoán</th>
+              <th>Kết quả</th>
+              <th style="text-align:right">Tiền cược</th>
+              <th style="text-align:right">Lãi/Lỗ</th>
+              <th style="text-align:right">Số dư sau</th>
+              <th style="text-align:right">Thời gian</th>
+            </tr>
+          </thead>
+          <tbody id="betTableBody">
+            <tr><td colspan="7" class="table-empty">Chưa có ván cược nào</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- RECENT 10 & 50 HISTORY -->
+    <div class="card">
+      <h3>🔥 10 phiên gần nhất <span class="badge" id="recent10Badge">0/10</span></h3>
+      <div class="recent-10" id="recent10"></div>
+    </div>
+
+    <div class="card">
+      <h3>📜 Lịch sử 50 phiên <span class="badge" id="histBadge">0</span></h3>
+      <div class="history-grid" id="historyGrid"><span class="hist-empty">Chưa có dữ liệu</span></div>
+    </div>
+
+    <div class="card">
+      <h3>🧠 Top Core AI (35 Cores LC79 gốc)</h3>
+      <div class="history-grid" id="coresGrid"><span class="hist-empty">Đang tính...</span></div>
+    </div>
+
+    <div class="card">
+      <h3>📡 Sự kiện của bạn</h3>
+      <div class="event-list" id="eventList">Đang chờ sự kiện...</div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    © 2026 LC79 × HDX Ultimate AI — <b>algo.py · main.py · index.html</b>
+    <div class="disclaimer">Lưu ý trung thực: kết quả xúc xắc ngẫu nhiên không thể dự đoán chính xác 100%; chỉ số Brier & độ tin cậy dùng để tham khảo và quản lý rủi ro (Brier 0.25 = tương đương đoán ngẫu nhiên).</div>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = {
+  login:'/api/login', logout:'/api/logout', state:'/api/state',
+  settings:'/api/settings', retrain:'/api/ml/retrain',
+  export:'/api/history/export', manual:'/api/history/manual'
+};
+let loadingHidden = false, settingsLoaded = false, lastBalance = null;
+let profitChart = null, winChart = null, isDashboardActive = false;
+
+function fmt(n){ return new Intl.NumberFormat('vi-VN').format(Number(n)||0); }
+function esc(s){ return String(s).replace(/[&<>"']/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+function hideLoading(){ if(loadingHidden)return; loadingHidden=true; const el=$('loadingOverlay'); el.classList.add('hidden'); setTimeout(()=>el.remove(),400); }
+function timeStr(ts){ return new Date(ts*1000).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}); }
+
+$('togglePass').addEventListener('click', () => { const p=$('password'); p.type = p.type==='password'?'text':'password'; });
+function showLogin(){ $('loginView').style.display='flex'; $('dashboardView').style.display='none'; }
+function showDashboard(){ $('loginView').style.display='none'; $('dashboardView').style.display='flex'; }
+
+function initCharts(){
+  if (profitChart) return;
+  const pCtx = $('profitChart').getContext('2d');
+  const grad = pCtx.createLinearGradient(0,0,0,220);
+  grad.addColorStop(0,'rgba(16,185,129,0.28)'); grad.addColorStop(1,'rgba(16,185,129,0.02)');
+  profitChart = new Chart(pCtx, {
+    type:'line',
+    data:{ labels:[], datasets:[{ label:'Lãi/Lỗ', data:[], borderColor:'#10b981', backgroundColor:grad, borderWidth:2.5, fill:true, tension:0.35, pointRadius:0, pointHoverRadius:5 }]},
+    options:{ responsive:true, maintainAspectRatio:false, interaction:{intersect:false,mode:'index'}, plugins:{legend:{display:false}}, scales:{ x:{display:false}, y:{ ticks:{color:'#9ca3af',font:{size:10}, callback:v=>Math.abs(v)>=1e6?(v/1e6).toFixed(1)+'M':(Math.abs(v)>=1e3?(v/1e3).toFixed(0)+'k':v)}, grid:{color:'rgba(15,23,42,0.05)'}, border:{display:false} } } }
+  });
+  const wCtx = $('winChart').getContext('2d');
+  winChart = new Chart(wCtx, {
+    type:'doughnut',
+    data:{ labels:['Thắng','Thua'], datasets:[{ data:[0,0], backgroundColor:['#10b981','#ef4444'], borderColor:'#fff', borderWidth:3 }]},
+    options:{ responsive:true, maintainAspectRatio:false, cutout:'70%', plugins:{legend:{position:'bottom'}} }
+  });
+}
+
+function updateProfitChart(curve){
+  if (!profitChart) return;
+  const empty = $('profitEmpty');
+  if (!curve || curve.length===0){ empty.style.display='grid'; return; }
+  empty.style.display='none';
+  profitChart.data.labels = curve.map((_,i)=>i+1);
+  profitChart.data.datasets[0].data = curve;
+  const last = curve[curve.length-1];
+  profitChart.data.datasets[0].borderColor = last>=0?'#10b981':'#ef4444';
+  profitChart.update('none');
+}
+function updateWinChart(w,l){
+  if (!winChart) return;
+  const empty = $('winEmpty');
+  if (!w && !l){ empty.style.display='grid'; return; }
+  empty.style.display='none';
+  winChart.data.datasets[0].data=[w,l];
+  winChart.update('none');
+}
+
+function catLabel(c){
+  if (c==='theo_cau') return 'THEO CẦU';
+  if (c==='be_cau') return 'BẺ CẦU';
+  if (c==='hybrid') return 'HYBRID';
+  if (c==='ml') return 'ML';
+  return c.toUpperCase();
+}
+
+function renderPools(pools){
+  const defs = [
+    ['THEO_CAU','📈 THEO CẦU'],
+    ['BE_CAU','🔄 BẺ CẦU / ANTI-TRAP'],
+    ['CORE_35','🧩 35 CORES LC79'],
+    ['ML_HDX','🤖 ML + ONLINE LR']
+  ];
+  $('poolsGrid').innerHTML = defs.map(([key, title]) => {
+    const p = (pools && pools[key]) || {};
+    const pt = p.prob_tai != null ? p.prob_tai : 50;
+    const px = 100 - pt;
+    const hasVal = p.prob_tai != null;
+    return `<div class="pool-box">
+      <div class="pool-title"><span>${title}</span><span>w=${p.weight ?? '—'}</span></div>
+      <div class="pool-bar"><div class="pool-bar-tai" style="width:${hasVal?pt:50}%"></div></div>
+      <div class="pool-nums"><span class="t">T ${hasVal?pt.toFixed(1)+'%':'—'}</span><span class="x">X ${hasVal?px.toFixed(1)+'%':'—'}</span></div>
+      <div class="pool-meta">${p.count||0} algos · EWMA ${p.ewma??50}%</div>
+    </div>`;
+  }).join('');
+}
+
+async function refresh(){
+  try {
+    const r = await fetch(API.state, { credentials:'same-origin' });
+    const s = await r.json();
+    hideLoading();
+    if (!s.logged_in){ showLogin(); return; }
+    showDashboard();
+    if (!isDashboardActive){ initCharts(); isDashboardActive = true; }
+    render(s);
+    if (!settingsLoaded){
+      $('baseBetInput').value = s.base_bet || 10000;
+      $('maxLossesInput').value = s.max_losses || 3;
+      $('minConfInput').value = Math.round((s.min_confidence || 0.55) * 100);
+      $('strategyModeSelect').value = s.strategy_mode || 'AUTO_VIP';
+      $('autoFlipCheck').checked = s.enable_auto_flip !== false;
+      $('skipDisagreeCheck').checked = !!s.skip_on_disagree;
+      settingsLoaded = true;
+    }
+  } catch(e){
+    hideLoading();
+    if ($('wsLabel')) $('wsLabel').textContent = 'Mất kết nối';
+  }
+}
+
+function render(s){
+  const dot=$('wsDot'), lbl=$('wsLabel');
+  if (s.ws_connected){ dot.className='status-dot live'; lbl.textContent='Live'; }
+  else if (s.logged_in){ dot.className='status-dot off'; lbl.textContent='Reconnect...'; }
+  else { dot.className='status-dot'; lbl.textContent='Khởi động...'; }
+
+  if (s.nickname){
+    $('welcomeName').textContent = s.nickname;
+    $('welcomeAvatar').textContent = s.nickname[0].toUpperCase();
+    $('userChipName').textContent = s.nickname;
+    $('userAvatar').textContent = s.nickname[0].toUpperCase();
+  }
+  const hist = s.history || [];
+  const vip = s.vip || {};
+  $('statBadge').textContent = hist.length >= 10 ? '★ SUPER VIP READY' : `THU THẬP ${hist.length}/10`;
+  $('modeBadge').textContent = `MODE: ${s.strategy_mode || 'AUTO_VIP'}`;
+  $('settingsHintBadge').textContent = s.strategy_mode || 'AUTO_VIP';
+  $('totalHistBadge').textContent = `${s.total_history || hist.length} phiên`;
+
+  $('sessId').textContent = s.current_session ? '#'+s.current_session : '#—';
+  const tag=$('sessTag');
+  const cs=(s.current_state||'').toUpperCase();
+  tag.textContent = cs || 'WAITING';
+  tag.className = 'session-tag ' + (cs==='BETTING'?'betting':'');
+
+  const reg = vip.regime || {};
+  $('regimeTag').textContent = `CẦU: ${reg.label || 'CÂN BẰNG'}`;
+  $('flipTag').style.display = vip.auto_flipped ? 'inline-block' : 'none';
+  $('disagreeTag').style.display = vip.warning_disagree ? 'inline-block' : 'none';
+
+  const pv=$('predVal'), ps=$('predSub');
+  const p = s.current_prediction;
+  const conf = s.current_confidence || 0;
+  if (p==='TAI'){
+    pv.textContent='🔵 TÀI'; pv.className='pred-big tai';
+    ps.textContent=`Tự tin: ${(conf*100).toFixed(1)}% (T ${vip.prob_tai??50}% / X ${vip.prob_xiu??50}%) · ${vip.do_tin_cay||''}`;
+  } else if (p==='XIU'){
+    pv.textContent='🔴 XỈU'; pv.className='pred-big xiu';
+    ps.textContent=`Tự tin: ${(conf*100).toFixed(1)}% (T ${vip.prob_tai??50}% / X ${vip.prob_xiu??50}%) · ${vip.do_tin_cay||''}`;
+  } else {
+    pv.textContent = hist.length<10 ? `Chờ (${hist.length}/10)` : 'Chưa có dự đoán';
+    pv.className='pred-big empty'; ps.textContent='Đang tích lũy...';
+  }
+
+  const rv=$('resultVal'), rd=$('resultDices'), rm=$('resultMark');
+  const res = s.current_result;
+  if (res && res.result){
+    rv.textContent = res.result==='TAI'?'🔵 TÀI':'🔴 XỈU';
+    rv.className = 'result-big ' + (res.result==='TAI'?'tai':'xiu');
+    rd.textContent = (res.dices||[]).join(' · ') + (res.sum?` (= ${res.sum})`:'');
+    if (res.ok===true){ rm.textContent='✓ AI đoán đúng'; rm.className='result-mark ok'; }
+    else if (res.ok===false){ rm.textContent='✗ AI đoán sai'; rm.className='result-mark fail'; }
+    else { rm.textContent='—'; rm.className='result-mark none'; }
+  }
+
+  const hz = vip.break_hazard ?? 50;
+  $('hazardVal').textContent = `${hz}%`;
+  $('hazardFill').style.width = `${Math.max(5, Math.min(100, hz))}%`;
+  $('empBreakVal').textContent = `${vip.empirical_break_prob ?? 50}%`;
+  $('voteSplitVal').textContent = `${vip.votes_tai||0}T / ${vip.votes_xiu||0}X (${vip.votes_count||0})`;
+  $('aiTrustBadge').textContent = `${vip.do_tin_cay||'NONE'} · ${vip.trang_thai||'NO_DATA'}`;
+
+  renderPools(vip.pools);
+  const pt = vip.phan_tich || {};
+  $('analysisBox').innerHTML = `
+    <div><b>Xu hướng & Bẻ cầu:</b> ${esc(pt.xu_huong||'—')}</div>
+    <div><b>Tần suất:</b> ${esc(pt.tan_freq||'—')}</div>
+    <div><b>Tổng hợp Pool:</b> ${esc(pt.lich_su||'—')}</div>
+    <div><b>Độ bất định:</b> ${esc(pt.muc_do_bat_dinh||'—')}</div>
+  `;
+
+  $('balanceVal').textContent = fmt(s.balance);
+  lastBalance = s.balance;
+  const pl = s.total_profit || 0;
+  $('plVal').textContent = (pl>=0?'+':'')+fmt(pl)+'đ';
+  $('plVal').className = 'stat-value '+(pl>0?'pos':(pl<0?'neg':''));
+  $('plCard').className = 'stat-card pl'+(pl<0?' neg':'');
+  $('plIcon').textContent = pl>0?'📈':(pl<0?'📉':'📊');
+  $('plHint').textContent = `${s.total_wins||0} thắng / ${s.total_losses||0} thua`;
+
+  $('wrVal').textContent = `${s.win_rate||0}%`;
+  $('wrHint').textContent = `AI acc: ${s.ai_accuracy||0}% · Gần 20: ${s.recent20_accuracy||0}%`;
+  $('wageredVal').textContent = fmt(s.total_wagered||0);
+  $('streakHint').textContent = `Best: ${s.best_streak||0} · Brier: ${s.live_brier!=null?s.live_brier:'—'}`;
+
+  const ml = vip.ml_info || {};
+  const hdx = s.hdx_status || {};
+  $('mlVersionBadge').textContent = ml.available ? (ml.version || 'ACTIVE') : (s.has_numpy ? 'Chưa đủ data' : 'Pure-Python Mode');
+  $('mlStatsText').innerHTML = `
+    <span><b>NumPy/ML:</b> ${s.has_numpy?'ON':'OFF (chạy 40 algos + 35 cores)'}</span>
+    <span><b>HDX DB:</b> ${hdx.sessions||s.total_history||0} phiên</span>
+    <span><b>Model active:</b> ${(hdx.available_models||[]).length}</span>
+    <span><b>OOS Brier:</b> ${ml.oos_brier!=null?Number(ml.oos_brier).toFixed(4):'—'}</span>
+    <span><b>OOS Acc:</b> ${ml.oos_acc!=null?(Number(ml.oos_acc)*100).toFixed(1)+'%':'—'}</span>
+  `;
+
+  updateProfitChart(s.profit_curve||[]);
+  updateWinChart(s.total_wins||0, s.total_losses||0);
+
+  const algos = vip.top_algos || [];
+  $('algoCountBadge').textContent = `${vip.votes_count||0} algos live`;
+  $('algoTableBody').innerHTML = algos.length ? algos.map(a => `
+    <tr>
+      <td><b>${esc(a.name)}</b></td>
+      <td><span class="badge-mini cat-${esc(a.category)}">${catLabel(a.category)}</span></td>
+      <td><span class="badge-mini ${a.vote==='TAI'?'tai':'xiu'}">${a.vote}</span></td>
+      <td class="num-cell">${a.conf}%</td>
+      <td class="num-cell">${a.ewma}%</td>
+      <td class="num-cell">${a.weight}</td>
+      <td class="num-cell">${a.wins}/${a.total} (${a.win_rate}%)</td>
+    </tr>`).join('') : '<tr><td colspan="7" class="table-empty">Đang chờ đủ 10 phiên để phân tích...</td></tr>';
+
+  const bh = s.bet_history || [];
+  $('betCountBadge').textContent = bh.length+' ván';
+  $('betTableBody').innerHTML = bh.length ? bh.slice().reverse().map(b => `
+    <tr>
+      <td>#${esc(b.sid||'—')}</td>
+      <td><span class="badge-mini ${b.pred==='TAI'?'tai':'xiu'}">${b.pred}</span> <span class="badge-mini ${b.won?'win':'loss'}">${b.won?'✓':'✗'}</span></td>
+      <td><span class="badge-mini ${b.result==='TAI'?'tai':'xiu'}">${b.result}</span></td>
+      <td class="num-cell">${fmt(b.amount)}</td>
+      <td class="pl-cell ${b.profit>=0?'pos':'neg'}">${(b.profit>=0?'+':'')+fmt(b.profit)}</td>
+      <td class="num-cell">${fmt(b.balance_after)}</td>
+      <td style="text-align:right;color:#6b7280;font-size:11px">${timeStr(b.ts)}</td>
+    </tr>`).join('') : '<tr><td colspan="7" class="table-empty">Chưa có ván cược nào</td></tr>';
+
+  const st=$('autoStatus'), btn=$('btnToggleAuto');
+  if (!s.auto_bet){
+    btn.textContent='⚡ Bật Auto Cược'; btn.className='btn-auto off'; st.className='auto-status';
+    st.textContent='Auto: TẮT · chọn chế độ cầu rồi bật để bắt đầu';
+  } else if (s.auto_paused){
+    btn.textContent='⏸ Đang nghỉ (chờ thắng)'; btn.className='btn-auto paused'; st.className='auto-status paused';
+    st.textContent=`⏸ TẠM NGHỈ · thua ${s.consecutive_losses} tay · paper ${s.paper_wins}/${s.paper_bets}`;
+  } else {
+    btn.textContent='🛑 Tắt Auto Cược'; btn.className='btn-auto on'; st.className='auto-status active';
+    st.textContent=`✅ ĐANG AUTO [${s.strategy_mode}] · ${fmt(s.base_bet)}đ/ván · minConf ${(s.min_confidence*100).toFixed(0)}% · thua ${s.consecutive_losses}/${s.max_losses}`;
+  }
+
+  const last10 = hist.slice(-10).reverse();
+  let r10='';
+  for (let i=0;i<10;i++){
+    const v=last10[i];
+    if (v==='TAI') r10+=`<div class="hist-big tai">T</div>`;
+    else if (v==='XIU') r10+=`<div class="hist-big xiu">X</div>`;
+    else r10+=`<div class="hist-big empty">?</div>`;
+  }
+  $('recent10').innerHTML = r10;
+  $('recent10Badge').textContent = `${Math.min(10,hist.length)}/10`;
+
+  $('historyGrid').innerHTML = hist.length
+    ? hist.slice(-50).map(v=>`<span class="hist-chip ${v==='TAI'?'tai':'xiu'}">${v==='TAI'?'T':'X'}</span>`).join('')
+    : '<span class="hist-empty">Chưa có dữ liệu</span>';
+  $('histBadge').textContent = hist.length;
+
+  if (s.top_cores_detail && s.top_cores_detail.length){
+    $('coresGrid').innerHTML = s.top_cores_detail.map(c=>`<span class="hist-chip core">${esc(c.name)} · w=${c.weight} · ${c.ewma}%</span>`).join('');
+  }
+
+  const ev = s.events || [];
+  const el = $('eventList');
+  if (ev.length){
+    el.innerHTML = ev.map(l=>`<div><span class="t">[${timeStr(l.t)}]</span> ${esc(l.msg)}</div>`).join('');
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('alertBox').classList.remove('show');
+  const username=$('username').value.trim(), password=$('password').value;
+  if (!username || !password){ $('alertText').textContent='Nhập đủ tài khoản & mật khẩu'; $('alertBox').classList.add('show'); return; }
+  const btn=$('btnLogin'); btn.classList.add('loading'); btn.disabled=true;
+  try {
+    const md5 = CryptoJS.MD5(password).toString();
+    const r = await fetch(API.login, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username,password:md5}) });
+    const d = await r.json();
+    if (d.success){ $('password').value=''; settingsLoaded=false; await refresh(); }
+    else { $('alertText').textContent=d.message||'Đăng nhập thất bại'; $('alertBox').classList.add('show'); }
+  } catch(err){ $('alertText').textContent='Lỗi kết nối server'; $('alertBox').classList.add('show'); }
+  finally { btn.classList.remove('loading'); btn.disabled=false; }
+});
+
+$('btnLogout').addEventListener('click', async () => {
+  if (!confirm('Đăng xuất và ngắt kết nối WebSocket?')) return;
+  try { await fetch(API.logout, {method:'POST', credentials:'same-origin'}); } catch(e){}
+  settingsLoaded=false; lastBalance=null; isDashboardActive=false;
+  if (profitChart){ profitChart.destroy(); profitChart=null; }
+  if (winChart){ winChart.destroy(); winChart=null; }
+  showLogin();
+});
+
+function collectSettingsPayload(){
+  return {
+    base_bet: parseInt($('baseBetInput').value)||10000,
+    max_losses: parseInt($('maxLossesInput').value)||3,
+    min_confidence: parseInt($('minConfInput').value)||55,
+    strategy_mode: $('strategyModeSelect').value || 'AUTO_VIP',
+    enable_auto_flip: $('autoFlipCheck').checked,
+    skip_on_disagree: $('skipDisagreeCheck').checked,
+  };
+}
+
+$('btnSaveSettings').addEventListener('click', async () => {
+  const payload = collectSettingsPayload();
+  if (payload.base_bet < 1000){ alert('Tiền cược tối thiểu 1.000đ'); return; }
+  const btn=$('btnSaveSettings');
+  try {
+    const r = await fetch(API.settings, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    const d = await r.json();
+    if (d.success){
+      btn.textContent='✅ Đã lưu'; btn.classList.add('saved');
+      setTimeout(()=>{ btn.textContent='💾 Lưu cài đặt'; btn.classList.remove('saved'); }, 1800);
+      refresh();
+    } else alert('Lỗi lưu cài đặt');
+  } catch(e){ alert('Lỗi kết nối server'); }
+});
+
+$('btnToggleAuto').addEventListener('click', async () => {
+  const payload = collectSettingsPayload();
+  if (payload.base_bet < 1000){ alert('Tiền cược tối thiểu 1.000đ'); return; }
+  try {
+    const st = await (await fetch(API.state, {credentials:'same-origin'})).json();
+    payload.auto_bet = !st.auto_bet;
+    await fetch(API.settings, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    refresh();
+  } catch(e){ alert('Lỗi toggle auto'); }
+});
+
+$('btnRetrain').addEventListener('click', async () => {
+  const btn=$('btnRetrain'); btn.disabled=true; btn.textContent='⏳ Đang train...';
+  try {
+    const r = await fetch(API.retrain, {method:'POST', credentials:'same-origin'});
+    const d = await r.json();
+    alert(d.ok ? `Retrain thành công! Version: ${d.version}` : `Không thể train: ${d.error||'unknown'}`);
+    refresh();
+  } catch(e){ alert('Lỗi gọi retrain'); }
+  finally { btn.disabled=false; btn.textContent='🔄 Retrain ML'; }
+});
+
+$('btnExport').addEventListener('click', async () => {
+  window.open(API.export, '_blank');
+});
+
+async function sendManual(body){
+  body.mode = $('strategyModeSelect').value || 'AUTO_VIP';
+  const r = await fetch(API.manual, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+  const d = await r.json();
+  if (!d.ok) alert(d.message || 'Lỗi nhập tay');
+  refresh();
+}
+$('btnManualTai').addEventListener('click', ()=>sendManual({result:'TAI'}));
+$('btnManualXiu').addEventListener('click', ()=>sendManual({result:'XIU'}));
+$('btnManualDice').addEventListener('click', ()=>{
+  const raw = $('manualDiceInput').value.split(/[\s,.-]+/).map(x=>parseInt(x)).filter(x=>!isNaN(x));
+  if (raw.length !== 3 || raw.some(x=>x<1||x>6)){ alert('Nhập đúng 3 xúc xắc 1-6, VD: 3,4,5'); return; }
+  sendManual({dices: raw});
+  $('manualDiceInput').value = '';
+});
+
+async function boot(){ await refresh(); setInterval(refresh, 1500); }
+boot();
+</script>
+</body>
+</html>

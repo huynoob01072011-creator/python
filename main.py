@@ -24,6 +24,25 @@ from flask import Flask, jsonify, request, send_file, session
 
 import algo
 
+_REQUIRED_ALGO_ATTRS = (
+    "MAX_HISTORY_VIP",
+    "MIN_TRAIN_VIP",
+    "STRATEGY_MODES",
+    "get_vip_engine",
+    "normalize_tx_label",
+    "HAS_NUMPY",
+    "HAS_JOBLIB",
+)
+_missing_algo_attrs = [a for a in _REQUIRED_ALGO_ATTRS if not hasattr(algo, a)]
+if _missing_algo_attrs:
+    _algo_path = getattr(algo, "__file__", "unknown")
+    _algo_size = Path(_algo_path).stat().st_size if _algo_path != "unknown" and Path(_algo_path).exists() else -1
+    raise RuntimeError(
+        f"File algo.py đang dùng trên server bị cũ hoặc chưa upload đầy đủ! "
+        f"path={_algo_path} size={_algo_size} bytes | thiếu={_missing_algo_attrs}. "
+        f"Hãy upload/push lại đúng file algo.py mới (~187 KB, 4.931 dòng)."
+    )
+
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_HTML_PATH = BASE_DIR / "index.html"
 
@@ -34,7 +53,7 @@ app.secret_key = os.environ.get("LC79_SECRET_KEY", "LC79_SECRET_KEY_CHANGE_ME_IN
 # ⚙️ CONFIG
 # ==========================================================
 COLLECTOR_USER = os.environ.get("LC79_COLLECTOR_USER", "HuyDaiXuLC79")
-COLLECTOR_PASS = os.environ.get("LC79_COLLECTOR_PASS", "GiaHuy2011@@")
+COLLECTOR_PASS = os.environ.get("LC79_COLLECTOR_PASS", "GiaHuy2011@")
 WS_URL = os.environ.get("LC79_WS_URL", "https://wtxmd52.tele68.com")
 WS_PATH = os.environ.get("LC79_WS_PATH", "txmd5/")
 WS_NAMESPACE = os.environ.get("LC79_WS_NAMESPACE", "/txmd5")
@@ -761,38 +780,18 @@ def api_history_manual():
 
 
 # ==========================================================
-# KHỞI ĐỘNG RENDER PRODUCTION
+# KHỞI ĐỘNG
 # ==========================================================
+ensure_bg()
 
 if __name__ == "__main__":
-    import os
-    import traceback
-
-    try:
-        print("=" * 64, flush=True)
-        print("🤖 LC79 · Multi-User Auto Bet Dashboard (SUPER VIP AI)", flush=True)
-        print(f"BG Collector: {COLLECTOR_USER}", flush=True)
-        print(f"WebSocket: {WS_URL}/{WS_PATH}", flush=True)
-        print("Engine: algo.py", flush=True)
-        print(f"HAS_NUMPY: {algo.HAS_NUMPY} | HAS_JOBLIB: {algo.HAS_JOBLIB}", flush=True)
-        print("=" * 64, flush=True)
-
-        print("[BOOT] Starting background collector...", flush=True)
-        ensure_bg()
-
-        port = int(os.environ.get("PORT", 10000))
-
-        print(f"[BOOT] Starting Flask on 0.0.0.0:{port}", flush=True)
-
-        app.run(
-            host="0.0.0.0",
-            port=port,
-            debug=False,
-            use_reloader=False,
-            threaded=True
-        )
-
-    except Exception:
-        print("[FATAL] Application startup failed:", flush=True)
-        traceback.print_exc()
-        raise
+    print("=" * 64)
+    print("🤖 LC79 · Multi-User Auto Bet Dashboard (SUPER VIP AI)")
+    print(f"   BG Collector : {COLLECTOR_USER} (feed AI 24/7, disabled={DISABLE_BG})")
+    print(f"   WebSocket    : {WS_URL}/{WS_PATH}")
+    print(f"   Engine       : algo.py (35 Cores + 13 LC79 + 11 Theo Cầu + 15 Bẻ Cầu + HDX ML)")
+    print(f"   HAS_NUMPY    : {algo.HAS_NUMPY} | HAS_JOBLIB: {algo.HAS_JOBLIB}")
+    print("=" * 64)
+    port = int(os.environ.get("PORT", "5000"))
+    debug_mode = os.environ.get("FLASK_DEBUG", "0") == "1"
+    app.run(host="0.0.0.0", port=port, debug=debug_mode, use_reloader=False)
